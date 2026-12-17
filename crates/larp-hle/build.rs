@@ -392,6 +392,17 @@ fn build_opus(compiler: Compiler, out_dir: &Path) {
         .join("opus-1.5.2");
     let root = root.canonicalize().unwrap_or(root);
     println!("cargo:rerun-if-changed={}", root.display());
+    // canonicalize() adds the verbatim \\?\ prefix on Windows. clang-cl cannot
+    // resolve quoted includes (e.g. "x86/celt_lpc_sse.h") through that prefix,
+    // so hand the compiler ordinary absolute paths instead.
+    #[cfg(windows)]
+    let root = {
+        let text = root.to_string_lossy();
+        match text.strip_prefix(r"\\?\") {
+            Some(plain) => PathBuf::from(plain),
+            None => root,
+        }
+    };
     assert!(
         root.join("include").join("opus.h").exists(),
         "libopus: no sources at {}",

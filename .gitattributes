@@ -2,3 +2,9 @@
 # Keep cache keys stable across Git checkout settings.
 crates/larp-shader/src/**/*.rs text eol=lf
 crates/larp-gpu/src/shader_cache.rs text eol=lf
+
+launcher/compat/v0.6/** -text
+launcher/crates/larp-ui-d3d12/dxil/SHA256SUMS -text
+launcher/ui-rev.lock -text
+crates/larp-ui-d3d12/dxil/SHA256SUMS -text
+packaging/frontier-launcher/bin/graphicsmods.sha256 -text

@@ -1,0 +1,148 @@
+name: build (private, unsigned)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-more-better-private
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { rustup toolchain install }
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+
+      - name: Shader compiler (dxc of the Windows SDK)
+        shell: pwsh
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $dxc = Get-ChildItem -Path $kits -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and (Test-Path (Join-Path $_.FullName 'x64\dxc.exe')) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
+          $path = Join-Path $dxc.FullName 'x64\dxc.exe'
+          "DXC=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $path --version
+
+      - name: Build engine (x86-64-v3, dist profile)
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
+          cargo build --profile dist --locked -p larp
+          if ($LASTEXITCODE -ne 0) { throw 'the engine build failed' }
+          if (-not (Test-Path -LiteralPath 'target\dist\larp.exe')) { throw 'target\dist\larp.exe was not produced' }
+
+      - name: Fetch pinned v0.8.0 runtime and assemble package
+        shell: pwsh
+        run: |
+          # Runtime DLLs come from the pinned public v0.8.0 ZIP. No game assets.
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/larp-more-better/larp-more-better/releases/download/v0.8.0/LarpMoreBetter-0.8.0.zip'
+          $want = 'b258ed956be4346b0cfeba69b39c643eb77f33552e16ce46c1cae800beed3e52'
+          $zip = Join-Path $PWD 'upstream-runtime.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 1800
+          $got = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $want) { throw "upstream runtime zip hash mismatch: $got (wanted $want)" }
+
+          $stage = Join-Path $PWD 'stage'
+          $upstream = Join-Path $PWD 'upstream'
+          New-Item -ItemType Directory -Force $stage, $upstream | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $upstream -Force
+          $top = Get-ChildItem -LiteralPath $upstream -Directory |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\D3D12\D3D12Core.dll') } |
+            Select-Object -First 1
+          if (-not $top) { throw 'the upstream zip has no package folder with bin\D3D12' }
+          Copy-Item -Path (Join-Path $top.FullName '*') -Destination $stage -Recurse -Force
+          Copy-Item -Path (Join-Path $PWD 'packaging\frontier-launcher\*') -Destination $stage -Recurse -Force
+
+          Copy-Item -LiteralPath (Join-Path $PWD 'packaging\shader_tune_table.json') -Destination (Join-Path $stage 'bin\shader_tune_table.json') -Force
+
+          Copy-Item -LiteralPath (Join-Path $PWD 'target\dist\larp.exe') -Destination (Join-Path $stage 'bin\larp.exe') -Force
+
+          # Drop launcher-only files and everything play.cmd / launch.ps1 never reads.
+          foreach ($f in @(
+            'larp-launcher.exe', 'launcher-manifest.json', 'launcher-manifest.json.sig',
+            'configure.cmd', 'high-end-pc.cmd', 'launcher.cmd', 'ps5-pro.cmd', 'series-s.cmd', 'series-x.cmd',
+            'README.txt', 'THIRD-PARTY.txt', 'SHA256SUMS.txt', 'BUILD.txt', 'recomplauncher.json',
+            'bin\buildview.ps1', 'bin\configure.ps1', 'bin\display.ps1', 'bin\dlssversions.ps1',
+            'bin\hdrshots.ps1', 'bin\launcher.ps1', 'bin\saves.ps1', 'bin\updater.ps1',
+            'bin\graphicsmods.sha256', 'bin\BUILD.txt', 'bin\SHA256SUMS.txt'
+          )) {
+            Remove-Item -LiteralPath (Join-Path $stage $f) -Force -ErrorAction SilentlyContinue
+          }
+          foreach ($d in @('tests', 'bin\lang', 'bin\legal', 'bin\shader-replace')) {
+            Remove-Item -LiteralPath (Join-Path $stage $d) -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          # No outbound traffic and no Game Bar write; keep both private overrides.
+          @('LARP_GAMEBAR=0', 'LARP_WEATHER_FIX=0') |
+            Set-Content -LiteralPath (Join-Path $stage 'env.ini') -Encoding utf8
+
+          $commit = (git rev-parse --short HEAD).Trim()
+          $version = "private-$commit"
+          $versionJson = [ordered]@{
+            version = $version
+            commit = $commit
+            built = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            track = 'private-0.8.0'
+          } | ConvertTo-Json
+          Set-Content -LiteralPath (Join-Path $stage 'bin\version.json') -Value $versionJson -Encoding utf8
+
+          Set-Content -LiteralPath (Join-Path $stage 'BUILD.txt') -Encoding utf8 -Value @(
+            'larp-more-better private Windows x64 build (0.8.0 line)',
+            "version=$version",
+            "engine_commit=$commit",
+            'cache_dir=cache-v080 (pin with LARP_CACHE_DIR in play.cmd)',
+            'cpu_variants=x86-64-v3 (larp.exe)',
+            'updates=off, unsigned, artifact-only',
+            'launcher=not included; use play.cmd + bin\launch.ps1'
+          )
+
+          $required = @(
+            'bin\larp.exe', 'bin\version.json', 'bin\D3D12\D3D12Core.dll',
+            'bin\streamline\sl.interposer.dll', 'bin\streamline\nvngx_dlss.dll',
+            'bin\streamline\nvngx_dlssg.dll', 'bin\dlss\nvngx_dlssd.dll',
+            'options.ini', 'env.ini', 'bin\launch.ps1'
+          )
+          foreach ($rel in $required) {
+            if (-not (Test-Path -LiteralPath (Join-Path $stage $rel))) { throw "package is missing $rel" }
+          }
+
+          $sums = foreach ($f in Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName) {
+            $rel = $f.FullName.Substring($stage.Length + 1).Replace('\', '/')
+            "$((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $rel"
+          }
+          Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Value $sums -Encoding ascii
+          Write-Host "Package assembled in $stage; upload-artifact will zip this folder as the downloadable archive."
+          Get-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt')
+
+      - name: Upload package (the artifact is the zip; no nested archive)
+        uses: actions/upload-artifact@v4
+        with:
+          name: larp-more-better-private-${{ github.sha }}
+          path: stage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14

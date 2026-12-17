@@ -1,0 +1,256 @@
+name: build (private, unsigned)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-more-better-private
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify signed contract fixtures are byte-exact
+        shell: pwsh
+        run: |
+          $expect = @{
+            'launcher/compat/v0.6/index.sha256' = 'dca1a63dd1a80d8cf076fefc6010e08b118549697ec8a59a5e4eea659ea1ffe6'
+            'launcher/compat/v0.6/fixture.pub' = '85be30c11e98d19d358feaa642593b8f3e983ca66912e4b7cead74cc9c7dbe52'
+            'launcher/compat/v0.6/index.sig' = 'a8e0b17132dbbf151955a02c5ea08ecef0202e1d62e9e51d4c33e4d3cc0e2724'
+          }
+          foreach ($rel in $expect.Keys) {
+            $got = (Get-FileHash -LiteralPath $rel -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne $expect[$rel]) {
+              throw "$rel was altered by line-ending conversion (got $got, expected $($expect[$rel])). Check .gitattributes."
+            }
+          }
+          Write-Host 'Signed contract fixtures are byte-exact.'
+
+      - name: Generate private release key
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
+          if (-not $openssl) {
+            $openssl = @(
+              (Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'),
+              (Join-Path ${env:ProgramFiles(x86)} 'Git\usr\bin\openssl.exe'),
+              (Join-Path $env:ProgramFiles 'OpenSSL-Win64\bin\openssl.exe')
+            ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          }
+          if (-not $openssl) { throw 'openssl.exe not found (needed for the private manifest signature)' }
+          "OPENSSL_BIN=$openssl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          & $openssl genpkey -algorithm Ed25519 -out private.pem
+          if ($LASTEXITCODE -ne 0) { throw 'could not generate the Ed25519 key' }
+          & $openssl pkey -in private.pem -pubout -outform DER -out public.der
+          if ($LASTEXITCODE -ne 0) { throw 'could not export the public key' }
+          $der = [IO.File]::ReadAllBytes((Join-Path $PWD 'public.der'))
+          if ($der.Length -lt 32) { throw 'public key DER is too short' }
+          $pub = $der[($der.Length - 32)..($der.Length - 1)]
+          $hex = -join ($pub | ForEach-Object { $_.ToString('x2') })
+          if ($hex.Length -ne 64) { throw "public key hex has wrong length: $($hex.Length)" }
+          "LARP_RELEASE_KEY_HEX=$hex" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host 'Private release key generated.'
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { rustup toolchain install }
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            launcher
+
+      - name: Shader compiler (dxc of the Windows SDK)
+        shell: pwsh
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $dxc = Get-ChildItem -Path $kits -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and (Test-Path (Join-Path $_.FullName 'x64\dxc.exe')) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (-not $dxc) { throw 'dxc.exe not found in the Windows SDK' }
+          $path = Join-Path $dxc.FullName 'x64\dxc.exe'
+          "DXC=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $path --version
+
+      - name: Build engine (x86-64-v3, dist profile)
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
+          cargo build --profile dist --locked -p larp
+          if ($LASTEXITCODE -ne 0) { throw 'the engine build failed' }
+          if (-not (Test-Path -LiteralPath 'target\dist\larp.exe')) { throw 'target\dist\larp.exe was not produced' }
+
+      - name: Build launcher
+        shell: pwsh
+        run: |
+          Push-Location launcher
+          try {
+            cargo build --locked --release -p larp-launcher
+            if ($LASTEXITCODE -ne 0) { throw 'the launcher build failed' }
+          } finally { Pop-Location }
+          if (-not (Test-Path -LiteralPath 'launcher\target\release\larp-launcher.exe')) {
+            throw 'launcher\target\release\larp-launcher.exe was not produced'
+          }
+
+      - name: Fetch pinned runtime and assemble package
+        shell: pwsh
+        run: |
+          # Runtime DLLs are from the pinned public v0.6.3 universal package. No game assets.
+          # The SHA-256 is recorded in docs/releases.md in this repository.
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/larp-more-better/larp-more-better/releases/download/v0.6.3/larp-more-better-v0.6.3-universal.zip'
+          $want = 'eee480e0a40017ea2a8523c6638ce36a11c5576791c55975e8ad9da1ddc24048'
+          $zip = Join-Path $PWD 'upstream-runtime.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 1800
+          $got = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $want) { throw "upstream runtime zip hash mismatch: $got (wanted $want)" }
+
+          # Unpack the upstream package, then overlay this fork's scripts and freshly built programs.
+          $stage = Join-Path $PWD 'stage'
+          $upstream = Join-Path $PWD 'upstream'
+          New-Item -ItemType Directory -Force $stage, $upstream | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $upstream -Force
+          $top = Get-ChildItem -LiteralPath $upstream -Directory |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\D3D12\D3D12Core.dll') } |
+            Select-Object -First 1
+          if (-not $top) { throw 'the upstream zip has no package folder with bin\D3D12' }
+          Copy-Item -Path (Join-Path $top.FullName '*') -Destination $stage -Recurse -Force
+          Copy-Item -Path (Join-Path $PWD 'packaging\frontier-launcher\*') -Destination $stage -Recurse -Force
+
+          # The source keeps this beside packaging\frontier-launcher; releases place it in bin\.
+          Copy-Item -LiteralPath (Join-Path $PWD 'packaging\shader_tune_table.json') -Destination (Join-Path $stage 'bin\shader_tune_table.json') -Force
+
+          # Freshly built private programs overwrite the upstream ones.
+          Copy-Item -LiteralPath (Join-Path $PWD 'target\dist\larp.exe') -Destination (Join-Path $stage 'bin\larp.exe') -Force
+          Copy-Item -LiteralPath (Join-Path $PWD 'launcher\target\release\larp-launcher.exe') -Destination (Join-Path $stage 'larp-launcher.exe') -Force
+
+          # Signed-manifest catalog sidecars (byte-exact compat fixtures, protected by .gitattributes).
+          $compat = Join-Path $PWD 'launcher\compat\v0.6'
+          foreach ($name in @('settings-schema.json','conflicts.json')) {
+            Copy-Item -LiteralPath (Join-Path $compat $name) -Destination (Join-Path $stage "bin\$name") -Force
+          }
+
+          # No outbound traffic: updates are off already; this also avoids Game Bar's registry write.
+          @('LARP_GAMEBAR=0') | Set-Content -LiteralPath (Join-Path $stage 'env.ini') -Encoding utf8
+
+          $commit = (git rev-parse --short HEAD).Trim()
+          $version = "private-$commit"
+          $versionJson = [ordered]@{
+            version = $version
+            commit = $commit
+            built = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            track = 'private'
+          } | ConvertTo-Json
+          Set-Content -LiteralPath (Join-Path $stage 'bin\version.json') -Value $versionJson -Encoding utf8
+
+          $catalog = Get-Content -LiteralPath (Join-Path $stage 'bin\settings-schema.json') -Raw | ConvertFrom-Json
+          $engineCommit = [string]$catalog.commit
+          $exeHash = (Get-FileHash -LiteralPath (Join-Path $stage 'bin\larp.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $schemaHash = (Get-FileHash -LiteralPath (Join-Path $stage 'bin\settings-schema.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $conflictsHash = (Get-FileHash -LiteralPath (Join-Path $stage 'bin\conflicts.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $manifest = [ordered]@{
+            format = 'larp.launcher'
+            major = 1
+            minor = 4
+            release = [string]$catalog.release
+            commit = $engineCommit
+            min_launcher = '0.1.0'
+            required = [string[]]@('run-v1')
+            features = [string[]]@('run-v1')
+            binaries = [ordered]@{ 'x86-64-v3' = [ordered]@{ path = 'bin/larp.exe'; sha256 = $exeHash } }
+            select = 'cpu-variant'
+            files = [ordered]@{
+              'bin/larp.exe' = $exeHash
+              'bin/settings-schema.json' = $schemaHash
+              'bin/conflicts.json' = $conflictsHash
+            }
+            requires = [ordered]@{ always = [string[]]@(); streamline = [string[]]@(); skodar = [string[]]@() }
+            paths = [ordered]@{
+              title_hint = 'game-dir.txt'
+              options = 'options.ini'
+              game_settings = 'data/00000000/settings.ini'
+              bindings = 'bindings.ini'
+              controls = 'controls.ini'
+              env = 'env.ini'
+              ui = 'launcher.ini'
+              data = 'data'
+              saves = 'saves'
+              logs = 'logs'
+              cache_default = 'cache-v06'
+            }
+            launch = [ordered]@{ protocol = 'run-v1'; cwd = 'root'; console = 'series-x'; mutex = 'one'; channel = 0 }
+            catalog = [ordered]@{
+              schema = 'bin/settings-schema.json'
+              conflicts = 'bin/conflicts.json'
+              presets = [string[]]@()
+              query = $false
+            }
+            cache = [ordered]@{ shader_hash = $exeHash; pack = $exeHash; tune = $exeHash; abi = 'v1'; segments = [ordered]@{} }
+            updates = [ordered]@{ channel = 'off' }
+            issues = 'https://github.com/larp-more-better/larp-more-better/issues/new'
+          }
+          $manifestPath = Join-Path $stage 'launcher-manifest.json'
+          $manifestJson = $manifest | ConvertTo-Json -Depth 20
+          [IO.File]::WriteAllText($manifestPath, $manifestJson + "`n", (New-Object Text.UTF8Encoding($false)))
+
+          & $env:OPENSSL_BIN pkeyutl -sign -rawin -inkey private.pem -in $manifestPath -out (Join-Path $stage 'launcher-manifest.json.sig')
+          if ($LASTEXITCODE -ne 0) { throw 'could not sign launcher-manifest.json' }
+          if ((Get-Item -LiteralPath (Join-Path $stage 'launcher-manifest.json.sig')).Length -ne 64) {
+            throw 'launcher-manifest.json.sig is not 64 bytes'
+          }
+          Write-Host 'Signed launcher manifest generated.'
+          Set-Content -LiteralPath (Join-Path $stage 'BUILD.txt') -Encoding utf8 -Value @(
+            'larp-more-better private Windows x64 build',
+            "version=$version",
+            "engine_commit=$commit",
+            'cache_dir=cache-v06 (install-relative)',
+            'cpu_variants=x86-64-v3 (larp.exe)',
+            'updates=off, unsigned, artifact-only',
+            'runtime=verified via signed launcher-manifest.json'
+          )
+
+          $required = @(
+            'bin\larp.exe', 'larp-launcher.exe', 'bin\version.json', 'bin\D3D12\D3D12Core.dll',
+            'bin\streamline\sl.interposer.dll', 'bin\dlss\nvngx_dlss.dll', 'options.ini', 'env.ini',
+            'launcher-manifest.json', 'launcher-manifest.json.sig',
+            'bin\settings-schema.json', 'bin\conflicts.json'
+          )
+          foreach ($rel in $required) {
+            if (-not (Test-Path -LiteralPath (Join-Path $stage $rel))) { throw "package is missing $rel" }
+          }
+
+          $sums = foreach ($f in Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName) {
+            $rel = $f.FullName.Substring($stage.Length + 1).Replace('\', '/')
+            "$((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $rel"
+          }
+          Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Value $sums -Encoding ascii
+          Write-Host "Package assembled in $stage; upload-artifact will zip this folder as the downloadable archive."
+          Get-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt')
+
+      - name: Upload package (the artifact is the zip; no nested archive)
+        uses: actions/upload-artifact@v4
+        with:
+          name: larp-more-better-private-${{ github.sha }}
+          path: stage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14

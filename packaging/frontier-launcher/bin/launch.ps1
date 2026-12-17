@@ -1511,6 +1511,10 @@ function Clear-ReportMainPrio([string]$EnvIni, [bool]$FromShell, $Overrides = $n
 }
 
 Set-EnvIni (Join-Path $here 'env.ini') $environmentOverrides
+# Private build: keep the shader cache and saves with this install (D:), never under LOCALAPPDATA.
+# env.ini is applied above, so these assignments are last and win over its paths.
+$env:LARP_CACHE_DIR = Join-Path $here 'cache-v06'
+$env:LARP_DATA_DIR = Join-Path $dataRoot 'data'
 # Preserve the explicit recorder count or alias before supplying the CPU-based default.
 if (-not $env:LARP_SUBRENDER_WORKERS -and -not $env:LARP_RECORDER_WORKERS -and
     -not $environmentOverrides.Contains('LARP_SUBRENDER_WORKERS')) {

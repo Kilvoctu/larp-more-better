@@ -1106,7 +1106,8 @@ Get-ChildItem env:LARP_* | Where-Object {
         'LARP_BIND_SPARE_TRIM',
         'LARP_RR_HIT_FILTER', 'LARP_RR_HIT_SOURCE', 'LARP_DLSS_RR_MASK', 'LARP_RR_SANITIZE_COLOR',
         'LARP_RR_PRESET', 'LARP_DLSS_RR_PRESET', 'LARP_RR_CAMERA_RH', 'LARP_AIM_VIGNETTE', 'LARP_WEATHER_FIX', 'LARP_WEATHER', 'LARP_WEATHER_VARIANCE', 'LARP_RAIN_FIX',
-        'LARP_ALLOW_LOW_NV_HEAP', 'LARP_SKIP_NV_PROFILE_PROMPT', 'LARP_PIPELINE_CACHE_DIR', 'LARP_SHADER_CERT'
+        'LARP_ALLOW_LOW_NV_HEAP', 'LARP_SKIP_NV_PROFILE_PROMPT', 'LARP_PIPELINE_CACHE_DIR', 'LARP_SHADER_CERT',
+        'LARP_CONFIG'
     )
 } | ForEach-Object { Remove-Item "env:$($_.Name)" }
 foreach ($k in $keptForDiag.Keys) { Set-Item -LiteralPath "env:$k" -Value $keptForDiag[$k]; Write-Host "diagnostics: $k = $($keptForDiag[$k]) (from the shell)" }
@@ -1777,6 +1778,18 @@ if ($presetCacheDir -and -not $tool -and -not $onLinux) {
     } catch { Write-Host "NVIDIA shader heap: not checked ($($_.Exception.Message))" }
     if ($heapCancelled) { exit 1 }
 }
+
+# lmb.toml is the unified settings source of truth. Remove the settings env vars that
+# options.ini / env.ini set above so the engine reads them from lmb.toml instead of
+# inheriting stale values (an inherited env var wins over an lmb.toml menu setting).
+$settingsVars = @(
+    'LARP_HDR','LARP_HDR_TONEMAP','LARP_HDR_PAPER_WHITE','LARP_HDR_AUTO','LARP_HDR_MAX_NITS','LARP_HDR_VIGNETTE',
+    'LARP_ANISO_16','LARP_HAIR_TILE_SHADOWS','LARP_VIGNETTE','LARP_WEATHER_FIX',
+    'LARP_RAIN_FIX','LARP_TEXTURE_BIAS','LARP_RT_GI_ULTRA','LARP_RT_ULTRA','LARP_RR_RAW',
+    'LARP_DS_TRIGGERS','LARP_DS_HAPTICS','LARP_PROMPTS','LARP_FG_BACKEND',
+    'LARP_OVERLAY_PAD_CHORD','LARP_OVERLAY_REDUCE_MOTION','LARP_PERF_OVERLAY_STYLE'
+)
+foreach ($var in $settingsVars) { Remove-Item -LiteralPath "Env:$var" -ErrorAction SilentlyContinue }
 
 if (-not $tool -and -not $onLinux -and $opt['precompile'] -eq 'on') {
     try {

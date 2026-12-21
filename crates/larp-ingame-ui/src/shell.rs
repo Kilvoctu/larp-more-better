@@ -976,6 +976,9 @@ impl OverlayShell {
             }
         };
         let beer_rr_enabled = id == SettingId::RrRaw && v == value::ON;
+        // Settings marked "Restart needed" in the catalog must never apply live,
+        // even if the host reports a live timing for them.
+        let when = if matches!(id.spec().when, When::Start) { When::Start } else { when };
         self.settings = next;
         self.effective[id.index()] = when;
         let live = when != When::Start;
@@ -3547,6 +3550,25 @@ mod tests {
         }
         assert_eq!(r.shell.achievement_toast(), None);
         assert!(r.shell.is_idle());
+    }
+
+    #[test]
+    fn disabling_achievements_hides_only_the_achievements_tab() {
+        let mut r = Rig::quiet();
+        r.host.achievements = Some(AchievementsSnapshot::default());
+        r.open_settled();
+
+        let tab_nodes: Vec<u32> = r
+            .shell
+            .hit_map()
+            .iter()
+            .filter(|hit| hit.part == Part::Tab)
+            .map(|hit| hit.node)
+            .collect();
+        let tab_node = |tab: Tab| node::TAB_BASE + tab.index() as u32;
+        assert!(tab_nodes.contains(&tab_node(Tab::Hdr)), "HDR must stay visible");
+        assert!(!tab_nodes.contains(&tab_node(Tab::Achievements)));
+        assert_eq!(tab_nodes.len(), Tab::ALL.len() - 1);
     }
 
     #[test]

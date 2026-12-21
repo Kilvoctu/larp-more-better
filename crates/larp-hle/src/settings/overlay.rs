@@ -1,5 +1,6 @@
 use larp_game::settings::When;
-use larp_ingame_ui::settings::value;
+use larp_gpu::tonemap::Field as HdrField;
+use larp_ingame_ui::settings::{self as ui, value};
 use larp_ingame_ui::{BundleNotice, DisplayInfo, HostError, OverlayHost, SettingId, Settings, ToastKind, When as Takes};
 
 use larp_ingame_ui::host::LockReason;
@@ -214,6 +215,26 @@ fn link(id: SettingId) -> Link {
         SettingId::MotionBlurLimit => Link::Opt { key: "motion_blur_limit", picks: &["4", "8", "12", "16", "24", "32"] },
         SettingId::SyncInterval => Link::Opt { key: "sync_interval", picks: &["", "1", "2", "3", "4"] },
         SettingId::HdrTonemap => Link::Opt { key: "hdr_tonemap", picks: &["game", "off", "renodrt", "renodx", "psychov", "aces", "dice", "reinhard"] },
+        SettingId::HdrVignette => Link::Opt { key: "hdr_vignette", picks: &ui::HDR_UNIT_PICKS },
+        SettingId::HdrBlackFloor => Link::Opt { key: "hdr_black_floor", picks: &ui::HDR_BLACK_FLOOR_PICKS },
+        SettingId::HdrExposure => Link::Opt { key: "hdr_exposure", picks: &ui::HDR_EXPOSURE_PICKS },
+        SettingId::HdrHighlights => Link::Opt { key: "hdr_highlights", picks: &ui::HDR_MULT_PICKS },
+        SettingId::HdrShadows => Link::Opt { key: "hdr_shadows", picks: &ui::HDR_MULT_PICKS },
+        SettingId::HdrContrast => Link::Opt { key: "hdr_contrast", picks: &ui::HDR_MULT_PICKS },
+        SettingId::HdrSaturation => Link::Opt { key: "hdr_saturation", picks: &ui::HDR_MULT_PICKS },
+        SettingId::HdrHighlightSaturation => Link::Opt { key: "hdr_highlight_saturation", picks: &ui::HDR_MULT_PICKS },
+        SettingId::HdrBlowout => Link::Opt { key: "hdr_blowout", picks: &ui::HDR_UNIT_PICKS },
+        SettingId::HdrHueCorrection => Link::Opt { key: "hdr_hue_correction", picks: &ui::HDR_UNIT_PICKS },
+        SettingId::HdrGradeStrength => Link::Opt { key: "hdr_grade_strength", picks: &ui::HDR_GRADE_PICKS },
+        SettingId::HdrWhiteClip => Link::Opt { key: "hdr_white_clip", picks: &ui::HDR_WHITE_CLIP_PICKS },
+        SettingId::HdrGammaCorrection => Link::Opt { key: "hdr_gamma_correction", picks: &ui::HDR_GAMMA_PICKS },
+        SettingId::HdrHueProcessor => Link::Opt { key: "hdr_hue_processor", picks: &ui::HDR_HUE_PROCESSOR_PICKS },
+        SettingId::HdrPerChannel => Link::Opt { key: "hdr_per_channel", picks: &ui::HDR_SWITCH_PICKS },
+        SettingId::HdrBlowoutRestoration => Link::Opt { key: "hdr_blowout_restoration", picks: &ui::HDR_UNIT_PICKS },
+        SettingId::HdrSaturationCorrection => Link::Opt { key: "hdr_saturation_correction", picks: &ui::HDR_UNIT_PICKS },
+        SettingId::HdrGradeHueCorrection => Link::Opt { key: "hdr_grade_hue_correction", picks: &ui::HDR_UNIT_PICKS },
+        SettingId::HdrRenodxUpgrade => Link::Opt { key: "hdr_renodx_upgrade", picks: &ui::HDR_UPGRADE_PICKS },
+        SettingId::HdrDither => Link::Opt { key: "hdr_dither", picks: &ui::HDR_MULT_PICKS },
         SettingId::MfgUnlocker => Link::Start { key: "mfg_unlocker", picks: &["auto", "0"] },
         SettingId::ViewDistance
         | SettingId::SoftShadows
@@ -1561,9 +1582,69 @@ fn refresh_hz() -> u16 {
 }
 
 
+fn hdr_value_row(id: SettingId) -> bool {
+    matches!(id,
+        SettingId::HdrVignette | SettingId::HdrBlackFloor | SettingId::HdrExposure
+        | SettingId::HdrHighlights | SettingId::HdrShadows | SettingId::HdrContrast
+        | SettingId::HdrSaturation | SettingId::HdrHighlightSaturation | SettingId::HdrBlowout
+        | SettingId::HdrHueCorrection | SettingId::HdrGradeStrength | SettingId::HdrWhiteClip
+        | SettingId::HdrGammaCorrection | SettingId::HdrHueProcessor | SettingId::HdrPerChannel
+        | SettingId::HdrBlowoutRestoration | SettingId::HdrSaturationCorrection
+        | SettingId::HdrGradeHueCorrection | SettingId::HdrRenodxUpgrade | SettingId::HdrDither)
+}
+
+fn hdr_field(id: SettingId) -> Option<HdrField> {
+    Some(match id {
+        SettingId::HdrVignette => HdrField::Vignette,
+        SettingId::HdrBlackFloor => HdrField::Flare,
+        SettingId::HdrExposure => HdrField::Exposure,
+        SettingId::HdrHighlights => HdrField::Highlights,
+        SettingId::HdrShadows => HdrField::Shadows,
+        SettingId::HdrContrast => HdrField::Contrast,
+        SettingId::HdrSaturation => HdrField::Saturation,
+        SettingId::HdrHighlightSaturation => HdrField::HighlightSaturation,
+        SettingId::HdrBlowout => HdrField::Blowout,
+        SettingId::HdrHueCorrection => HdrField::HueCorrection,
+        SettingId::HdrGradeStrength => HdrField::GradeStrength,
+        SettingId::HdrWhiteClip => HdrField::WhiteClip,
+        SettingId::HdrGammaCorrection => HdrField::GammaCorrection,
+        SettingId::HdrHueProcessor => HdrField::HueProcessor,
+        SettingId::HdrPerChannel => HdrField::PerChannel,
+        SettingId::HdrBlowoutRestoration => HdrField::BlowoutRestoration,
+        SettingId::HdrSaturationCorrection => HdrField::SaturationCorrection,
+        SettingId::HdrGradeHueCorrection => HdrField::GradeHueCorrection,
+        SettingId::HdrRenodxUpgrade => HdrField::RenoDxUpgrade,
+        SettingId::HdrDither => HdrField::Dither,
+        _ => return None,
+    })
+}
+
+fn hdr_number(s: &State, id: SettingId, key: &str) -> Option<f64> {
+    let o = &s.opts[opt(s, key).ok()?];
+    o.written()
+        .or(o.title)
+        .or_else(|| Some(larp_gpu::tonemap::value(hdr_field(id)?) as f64))
+}
+
+fn hdr_decimal_label(s: &State, id: SettingId, key: &str, places: usize) -> Option<larp_ingame_ui::line::Line<32>> {
+    use larp_ingame_ui::line::Line;
+    let v = hdr_number(s, id, key)?;
+    Some(if places == 3 {
+        Line::format(format_args!("{v:.3}"))
+    } else {
+        Line::format(format_args!("{v:.2}"))
+    })
+}
+
+fn hdr_int_label(s: &State, id: SettingId, key: &str) -> Option<larp_ingame_ui::line::Line<32>> {
+    use larp_ingame_ui::line::Line;
+    let n = hdr_number(s, id, key)?.round() as u32;
+    Some(Line::format(format_args!("{n}")))
+}
+
 pub(super) fn custom_label(s: &State, id: SettingId) -> Option<larp_ingame_ui::line::Line<32>> {
     use larp_ingame_ui::line::Line;
-    if shown(s, id).is_some() {
+    if shown(s, id).is_some() && !hdr_value_row(id) {
         return None;
     }
     match id {
@@ -1586,6 +1667,38 @@ pub(super) fn custom_label(s: &State, id: SettingId) -> Option<larp_ingame_ui::l
             let nits = o.written().map(|v| v.round() as u32)?;
             Some(Line::format(format_args!("{nits} nits")))
         }
+        SettingId::HdrVignette => hdr_decimal_label(s, id, "hdr_vignette", 2),
+        SettingId::HdrBlackFloor => hdr_decimal_label(s, id, "hdr_black_floor", 3),
+        SettingId::HdrExposure => hdr_decimal_label(s, id, "hdr_exposure", 2),
+        SettingId::HdrHighlights => hdr_decimal_label(s, id, "hdr_highlights", 2),
+        SettingId::HdrShadows => hdr_decimal_label(s, id, "hdr_shadows", 2),
+        SettingId::HdrContrast => hdr_decimal_label(s, id, "hdr_contrast", 2),
+        SettingId::HdrSaturation => hdr_decimal_label(s, id, "hdr_saturation", 2),
+        SettingId::HdrHighlightSaturation => hdr_decimal_label(s, id, "hdr_highlight_saturation", 2),
+        SettingId::HdrBlowout => hdr_decimal_label(s, id, "hdr_blowout", 2),
+        SettingId::HdrHueCorrection => hdr_decimal_label(s, id, "hdr_hue_correction", 2),
+        SettingId::HdrGradeStrength => hdr_decimal_label(s, id, "hdr_grade_strength", 2),
+        SettingId::HdrWhiteClip => hdr_int_label(s, id, "hdr_white_clip"),
+        SettingId::HdrGammaCorrection => {
+            let v = hdr_number(s, id, "hdr_gamma_correction")?;
+            Some(Line::format(format_args!("{}", if v < 0.5 { "none" } else if v < 1.5 { "2.2" } else { "2.4" })))
+        }
+        SettingId::HdrHueProcessor => {
+            let v = hdr_number(s, id, "hdr_hue_processor")?;
+            Some(Line::format(format_args!("{}", if v < 0.5 { "OKLab" } else if v < 1.5 { "ICtCp" } else { "DTUCS" })))
+        }
+        SettingId::HdrPerChannel => {
+            let v = hdr_number(s, id, "hdr_per_channel")?;
+            Some(Line::format(format_args!("{}", if v > 0.5 { "on" } else { "off" })))
+        }
+        SettingId::HdrRenodxUpgrade => {
+            let v = hdr_number(s, id, "hdr_renodx_upgrade")?;
+            Some(Line::format(format_args!("{}", if v > 0.5 { "on" } else { "off" })))
+        }
+        SettingId::HdrBlowoutRestoration => hdr_decimal_label(s, id, "hdr_blowout_restoration", 2),
+        SettingId::HdrSaturationCorrection => hdr_decimal_label(s, id, "hdr_saturation_correction", 2),
+        SettingId::HdrGradeHueCorrection => hdr_decimal_label(s, id, "hdr_grade_hue_correction", 2),
+        SettingId::HdrDither => hdr_decimal_label(s, id, "hdr_dither", 2),
         SettingId::CardBudget | SettingId::StreamBudget => {
             let (canon, _) = canon_of(id).ok()?;
             let mb = canon_doc(s).get(canon.section, canon.key).and_then(|v| match v { core::LmbValue::Int(n) => Some(*n), _ => None })?;

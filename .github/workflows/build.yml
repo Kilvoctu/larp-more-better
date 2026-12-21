@@ -88,7 +88,8 @@ jobs:
             'README.txt', 'THIRD-PARTY.txt', 'SHA256SUMS.txt', 'BUILD.txt', 'recomplauncher.json',
             'bin\buildview.ps1', 'bin\configure.ps1', 'bin\display.ps1', 'bin\dlssversions.ps1',
             'bin\hdrshots.ps1', 'bin\launcher.ps1', 'bin\saves.ps1', 'bin\updater.ps1',
-            'bin\graphicsmods.sha256', 'bin\BUILD.txt', 'bin\SHA256SUMS.txt'
+            'bin\graphicsmods.sha256', 'bin\BUILD.txt', 'bin\SHA256SUMS.txt',
+            'bin\larp-znver5.exe'
           )) {
             Remove-Item -LiteralPath (Join-Path $stage $f) -Force -ErrorAction SilentlyContinue
           }

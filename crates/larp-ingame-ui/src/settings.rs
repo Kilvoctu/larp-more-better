@@ -23,10 +23,50 @@ impl When {
     }
 }
 
+// Shared pick lists for the HDR tab. The default sits at its natural value,
+// so the slider thumb starts where the effective default actually is.
+pub const HDR_MULT_PICKS: [&str; 44] = [
+    "0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45",
+    "0.50", "0.55", "0.60", "0.65", "0.70", "0.75", "0.80", "0.85", "0.90", "0.95",
+    "1.00", "1.05", "1.10", "1.15", "1.20", "1.25", "1.30", "1.35", "1.40", "1.45",
+    "1.50", "1.55", "1.60", "1.65", "1.70", "1.75", "1.80", "1.85", "1.90", "1.95",
+    "2.00", "2.50", "3.00", "4.00",
+];
+pub const HDR_UNIT_PICKS: [&str; 21] = [
+    "0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45",
+    "0.50", "0.55", "0.60", "0.65", "0.70", "0.75", "0.80", "0.85", "0.90", "0.95", "1.00",
+];
+pub const HDR_GRADE_PICKS: [&str; 41] = [
+    "0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45",
+    "0.50", "0.55", "0.60", "0.65", "0.70", "0.75", "0.80", "0.85", "0.90", "0.95",
+    "1.00", "1.05", "1.10", "1.15", "1.20", "1.25", "1.30", "1.35", "1.40", "1.45",
+    "1.50", "1.55", "1.60", "1.65", "1.70", "1.75", "1.80", "1.85", "1.90", "1.95", "2.00",
+];
+pub const HDR_BLACK_FLOOR_PICKS: [&str; 24] = [
+    "0.000", "0.025", "0.050", "0.075", "0.100", "0.125", "0.150", "0.175", "0.200", "0.225",
+    "0.250", "0.275", "0.300", "0.325", "0.350", "0.375", "0.400", "0.425", "0.450", "0.475",
+    "0.500", "0.600", "0.800", "1.000",
+];
+pub const HDR_EXPOSURE_PICKS: [&str; 43] = [
+    "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45", "0.50",
+    "0.55", "0.60", "0.65", "0.70", "0.75", "0.80", "0.85", "0.90", "0.95", "1.00",
+    "1.05", "1.10", "1.15", "1.20", "1.25", "1.30", "1.35", "1.40", "1.45", "1.50",
+    "1.55", "1.60", "1.65", "1.70", "1.75", "1.80", "1.85", "1.90", "1.95", "2.00",
+    "2.50", "3.00", "4.00",
+];
+pub const HDR_WHITE_CLIP_PICKS: [&str; 18] = [
+    "1", "2", "3", "4", "5", "10", "25", "50", "75", "100", "125", "150", "175", "200", "250", "300", "400", "500",
+];
+pub const HDR_GAMMA_PICKS: [&str; 3] = ["none", "2.2", "2.4"];
+pub const HDR_HUE_PROCESSOR_PICKS: [&str; 3] = ["oklab", "ictcp", "dtucs"];
+pub const HDR_SWITCH_PICKS: [&str; 2] = ["off", "on"];
+pub const HDR_UPGRADE_PICKS: [&str; 2] = ["on", "off"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Graphics,
     DisplayHdr,
+    Hdr,
     Controls,
     OverlayHud,
     Experimental,
@@ -34,9 +74,10 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 7] = [
         Tab::Graphics,
         Tab::DisplayHdr,
+        Tab::Hdr,
         Tab::Controls,
         Tab::OverlayHud,
         Tab::Experimental,
@@ -51,6 +92,7 @@ impl Tab {
             Tab::OverlayHud => "Overlay & HUD",
             Tab::Experimental => "Experimental",
             Tab::Achievements => "Achievements",
+            Tab::Hdr => "HDR",
         }
     }
 
@@ -62,6 +104,7 @@ impl Tab {
             Tab::OverlayHud => "Overlay",
             Tab::Experimental => "Labs",
             Tab::Achievements => "Achievements",
+            Tab::Hdr => "HDR",
         }
     }
 
@@ -695,6 +738,28 @@ macro_rules! game_row {
     };
 }
 
+// The dedicated HDR tab uses controller-friendly picks instead of the engine's
+// dense choice list, while retaining the game's apply timing.
+macro_rules! hdr_row {
+    ($id:ident, $control:ident, $label:literal, $options:expr, $default:expr, $first:literal, $second:literal) => {
+        SettingSpec {
+            id: SettingId::$id,
+            label: $label,
+            home: Tab::Hdr,
+            advanced: false,
+            when: match game_def(SettingId::$id).when {
+                game_settings::When::Now => When::Now,
+                game_settings::When::Reset => When::Reset,
+                game_settings::When::Start(_) => When::Start,
+            },
+            control: Control::$control,
+            options: $options,
+            default: $default,
+            blurb: [$first, $second],
+        }
+    };
+}
+
 pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
     SettingSpec {
         id: SettingId::Upscaler,
@@ -880,7 +945,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
     SettingSpec {
         id: SettingId::Hdr,
         label: "HDR Output",
-        home: Tab::DisplayHdr,
+        home: Tab::Hdr,
         advanced: false,
         when: When::Start,
         control: Control::Toggle,
@@ -902,7 +967,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
     SettingSpec {
         id: SettingId::HdrPeak,
         label: "HDR Peak Brightness",
-        home: Tab::DisplayHdr,
+        home: Tab::Hdr,
         advanced: false,
         when: When::Now,
         control: Control::Slider,
@@ -1095,7 +1160,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
     SettingSpec {
         id: SettingId::HdrPaperWhite,
         label: "HDR Paper White",
-        home: Tab::DisplayHdr,
+        home: Tab::Hdr,
         advanced: false,
         when: When::Now,
         control: Control::Slider,
@@ -1280,7 +1345,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
     SettingSpec {
         id: SettingId::HdrBrightness,
         label: "HDR Brightness",
-        home: Tab::DisplayHdr,
+        home: Tab::Hdr,
         advanced: false,
         when: When::Now,
         control: Control::Slider,
@@ -1766,7 +1831,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
     SettingSpec {
         id: SettingId::HdrAuto,
         label: "Auto HDR",
-        home: Tab::DisplayHdr,
+        home: Tab::Hdr,
         advanced: true,
         when: When::Start,
         control: Control::Toggle,
@@ -1777,7 +1842,7 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
     SettingSpec {
         id: SettingId::HdrTonemap,
         label: "HDR Tone Mapping",
-        home: Tab::DisplayHdr,
+        home: Tab::Hdr,
         advanced: true,
         when: When::Now,
         control: Control::Choice,
@@ -2819,166 +2884,26 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         default: 0,
         blurb: ["Engine field 0x620; Game default leaves it.", "Takes effect the next time the game starts."],
     },
-    game_row!(
-        HdrExposure,
-        DisplayHdr,
-        Slider,
-        "HDR Exposure",
-        "Adjusts the overall brightness of the HDR scene.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrHighlights,
-        DisplayHdr,
-        Slider,
-        "HDR Highlights",
-        "Changes brightness in the lightest parts of the scene.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrShadows,
-        DisplayHdr,
-        Slider,
-        "HDR Shadows",
-        "Changes brightness in the darkest parts of the scene.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrContrast,
-        DisplayHdr,
-        Slider,
-        "HDR Contrast",
-        "Changes the difference between light and dark tones.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrSaturation,
-        DisplayHdr,
-        Slider,
-        "HDR Saturation",
-        "Changes overall color intensity in the HDR scene.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrHighlightSaturation,
-        DisplayHdr,
-        Slider,
-        "HDR Highlight Saturation",
-        "Changes color intensity in bright highlights.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrBlowout,
-        DisplayHdr,
-        Slider,
-        "HDR Highlight Blowout",
-        "Adjusts how bright colors fade toward white.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrBlackFloor,
-        DisplayHdr,
-        Slider,
-        "HDR Black Floor",
-        "Raises the darkest black level in the HDR scene.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrVignette,
-        DisplayHdr,
-        Slider,
-        "HDR Vignette",
-        "Changes how much the edges of the picture darken.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrDither,
-        DisplayHdr,
-        Slider,
-        "HDR Dither",
-        "Adds fine noise to reduce bands in HDR gradients.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrHueCorrection,
-        DisplayHdr,
-        Slider,
-        "HDR Hue Correction",
-        "Adjusts how closely bright colors keep their hue.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrGradeStrength,
-        DisplayHdr,
-        Slider,
-        "HDR Grade Strength",
-        "Adjusts how strongly the game's color grade is applied.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrWhiteClip,
-        DisplayHdr,
-        Slider,
-        "HDR White Clip",
-        "Adjusts where the tone mapper clips bright whites.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrGammaCorrection,
-        DisplayHdr,
-        Choice,
-        "HDR Gamma Correction",
-        "Chooses the gamma correction applied to the grade.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrHueProcessor,
-        DisplayHdr,
-        Choice,
-        "HDR Hue Processor",
-        "Chooses the color model used for hue correction.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrPerChannel,
-        DisplayHdr,
-        Choice,
-        "HDR Per-Channel Tone Mapping",
-        "Tone-maps each color channel separately when enabled.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrBlowoutRestoration,
-        DisplayHdr,
-        Slider,
-        "HDR Blowout Restoration",
-        "Restores color in bright areas during tone mapping.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrSaturationCorrection,
-        DisplayHdr,
-        Slider,
-        "HDR Saturation Correction",
-        "Adjusts saturation compensation in the HDR grade.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrGradeHueCorrection,
-        DisplayHdr,
-        Slider,
-        "HDR Grade Hue Correction",
-        "Reduces hue shifts from the game's color grade.",
-        "Applies live while HDR grading is active."
-    ),
-    game_row!(
-        HdrRenodxUpgrade,
-        DisplayHdr,
-        Choice,
-        "HDR Grade Upgrade (RenoDX)",
-        "Uses RenoDX to carry the game's SDR grade into HDR.",
-        "Applies live while HDR grading is active."
-    ),
+    hdr_row!(HdrExposure, Slider, "HDR Exposure", &HDR_EXPOSURE_PICKS, 19, "Overall HDR brightness before the tone mapper.", "Default = 1.00."),
+    hdr_row!(HdrHighlights, Slider, "HDR Highlights", &HDR_MULT_PICKS, 20, "Gain applied to HDR highlights.", "Default = 1.00."),
+    hdr_row!(HdrShadows, Slider, "HDR Shadows", &HDR_MULT_PICKS, 20, "Lift or depth applied to HDR shadows.", "Default = 1.00."),
+    hdr_row!(HdrContrast, Slider, "HDR Contrast", &HDR_MULT_PICKS, 20, "Contrast applied before the HDR tone mapper.", "Default = 1.00."),
+    hdr_row!(HdrSaturation, Slider, "HDR Saturation", &HDR_MULT_PICKS, 20, "Overall colour saturation in HDR.", "Default = 1.00."),
+    hdr_row!(HdrHighlightSaturation, Slider, "HDR Highlight Saturation", &HDR_MULT_PICKS, 20, "Saturation of bright HDR colours.", "Default = 1.00."),
+    hdr_row!(HdrBlowout, Slider, "HDR Blowout", &HDR_UNIT_PICKS, 0, "How far highlights may blow out.", "Default = 0.00."),
+    hdr_row!(HdrBlackFloor, Slider, "HDR Black Floor", &HDR_BLACK_FLOOR_PICKS, 0, "Lifts or crushes the darkest HDR values.", "Default = 0.000."),
+    hdr_row!(HdrVignette, Slider, "HDR Vignette", &HDR_UNIT_PICKS, 0, "Darkens the screen edges in HDR.", "Default = game's own."),
+    hdr_row!(HdrDither, Slider, "HDR Dither", &HDR_MULT_PICKS, 20, "Fine noise against HDR banding.", "Default = 1.00."),
+    hdr_row!(HdrHueCorrection, Slider, "HDR Hue Correction", &HDR_UNIT_PICKS, 20, "Strength of the HDR hue correction.", "Default = 1.00."),
+    hdr_row!(HdrGradeStrength, Slider, "HDR Colour Grade", &HDR_GRADE_PICKS, 20, "How much of the game's colour grade is kept.", "Default = 1.00."),
+    hdr_row!(HdrWhiteClip, Slider, "HDR White Clip", &HDR_WHITE_CLIP_PICKS, 9, "RenoDX white-clip point, in nits.", "Default = 100."),
+    hdr_row!(HdrGammaCorrection, Choice, "HDR Gamma Correction", &HDR_GAMMA_PICKS, 0, "RenoDX gamma correction mode.", "Default = none."),
+    hdr_row!(HdrHueProcessor, Choice, "HDR Hue Processor", &HDR_HUE_PROCESSOR_PICKS, 0, "Colour space used for hue processing.", "Default = OKLab."),
+    hdr_row!(HdrPerChannel, Choice, "HDR Per-Channel", &HDR_SWITCH_PICKS, 0, "Per-channel RenoDX tone mapping.", "Default = off."),
+    hdr_row!(HdrBlowoutRestoration, Slider, "HDR Blowout Restoration", &HDR_UNIT_PICKS, 0, "Restores detail in blown-out highlights.", "Default = 0.00."),
+    hdr_row!(HdrSaturationCorrection, Slider, "HDR Saturation Correction", &HDR_UNIT_PICKS, 20, "Corrects saturation after the grade.", "Default = 1.00."),
+    hdr_row!(HdrGradeHueCorrection, Slider, "HDR Grade Hue Correction", &HDR_UNIT_PICKS, 0, "Corrects hue drift in the colour grade.", "Default = 0.00."),
+    hdr_row!(HdrRenodxUpgrade, Choice, "HDR Grade Upgrade", &HDR_UPGRADE_PICKS, 0, "Uses RenoDX's upgraded grading path.", "Default = on."),
     SettingSpec {
         id: SettingId::MotionBlurScale,
         label: "Motion Blur Strength",
@@ -3297,7 +3222,7 @@ mod tests {
         assert!(Rows::for_tab(Tab::Graphics, false).as_slice().contains(&SettingId::RtQuality));
         assert!(Rows::for_tab(Tab::Graphics, true).as_slice().contains(&SettingId::RrMode));
         assert!(!Rows::for_tab(Tab::Graphics, false).as_slice().contains(&SettingId::RrMode));
-        assert_eq!(Tab::ALL.map(Tab::label), ["Graphics", "Display & HDR", "Controls", "Overlay & HUD", "Experimental", "Achievements"]);
+        assert_eq!(Tab::ALL.map(Tab::label), ["Graphics", "Display & HDR", "HDR", "Controls", "Overlay & HUD", "Experimental", "Achievements"]);
     }
 
     #[test]

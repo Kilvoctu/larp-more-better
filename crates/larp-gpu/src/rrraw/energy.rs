@@ -58,6 +58,11 @@ uint pack_title_rgb9e5(float3 color) {
     return m.r | (m.g << 9u) | (m.b << 18u) | exponent;
 }
 
+// NaN and negative values become 0. Infinity, a very bright sample, stays bright.
+float3 finite_radiance(float3 color) {
+    return min(max(color, 0.0), 65504.0);
+}
+
 float tint_scale(uint flags) {
     return asfloat(0x3f800000u | (flags >> 8u));
 }
@@ -1156,7 +1161,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
                     if (isfinite(mat.a) && mat.a >= 0.0 && mat.a <= 1.0) {
                         bool own = ox == 0u && oy == 0u;
                         float3 c = own ? own_rgb : samples[uint2(coord)].rgb;
-                        c = isfinite(c) ? max(c, 0.0) : 0.0;
+                        c = finite_radiance(c);
                         if (own) {
                             InterlockedOr(tile_has_traced, 1u);
                         }
@@ -1203,7 +1208,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 #ifdef RR_BLEND_UNIT
                 scale = blend_factor(scale);
 #endif
-                raw = (isfinite(raw) ? max(raw, 0.0) : 0.0) * scale;
+                raw = finite_radiance(raw) * scale;
             }
             store_sample(dtid.xy, filled ? 0.0 : raw);
         }
@@ -1304,7 +1309,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 #ifdef RR_BLEND_UNIT
     factor = blend_factor(factor);
 #endif
-    float3 weighted = isfinite(own_rgb) ? max(own_rgb, 0.0) : 0.0;
+    float3 weighted = finite_radiance(own_rgb);
     store_sample(dtid.xy, weighted * factor);
 }
 "#;
@@ -1878,6 +1883,33 @@ pub(super) mod tests {
                 .all(|read| read.u32_words().into_iter().all(|word| red(word) == 8.0))
         );
         assert!((mean(&oracle) - mean(&two_stage(&original, frame[0], 0.0, 3))).abs() > 0.01);
+    }
+
+    #[test]
+    fn rrraw_energy_keeps_an_infinite_sample_bright_and_drops_nan() {
+        let mut f = Fixture::new();
+        let pass = f.pass(ROOT, PACKING, SOURCE);
+        // An exponent of 16 is the format's infinity.
+        let infinite = EnergyTextures::make(&mut f, &[16], &[0x40000000], &[0.5]);
+        let mut nan = EnergyTextures::make(&mut f, &[0], &[0x40000000], &[0.5]);
+        nan.samples = f.texture(
+            [1, 1],
+            DXGI_FORMAT_R11G11B10_FLOAT,
+            4,
+            &bytes_u32([r11g11b10_power(16) | 1 | (1 << 11) | (1 << 22)]),
+            READ,
+            false,
+        );
+        for textures in [&infinite, &nan] {
+            textures.dispatch(&mut f, &pass, [1.0, 1.0, 1.0], 0.0);
+        }
+        let results = [infinite.read(&f), nan.read(&f)];
+        f.run();
+        for (reads, expected) in results.iter().zip([65408.0, 0.0]) {
+            for read in reads {
+                assert_eq!(red(read.u32_words()[0]), expected);
+            }
+        }
     }
 
     #[test]

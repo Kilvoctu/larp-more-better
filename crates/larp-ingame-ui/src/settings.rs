@@ -324,9 +324,12 @@ pub enum SettingId {
     HdrGradeHueCorrection,
     HdrRenodxUpgrade,
     MotionBlurScale,
+    RrFireflyClamp,
+    LocalBubbleScale,
+    CsmLambda,
 }
 
-pub const SETTING_COUNT: usize = 203;
+pub const SETTING_COUNT: usize = 206;
 
 impl SettingId {
     pub const ALL: [SettingId; SETTING_COUNT] = [
@@ -533,6 +536,9 @@ impl SettingId {
         SettingId::HdrGradeHueCorrection,
         SettingId::HdrRenodxUpgrade,
         SettingId::MotionBlurScale,
+        SettingId::RrFireflyClamp,
+        SettingId::LocalBubbleScale,
+        SettingId::CsmLambda,
     ];
 
     pub const fn index(self) -> usize {
@@ -2916,6 +2922,57 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         blurb: [
             "Scales motion blur shutter length when Motion Blur is on.",
             "Changes apply straight away.",
+        ],
+    },
+    SettingSpec {
+        id: SettingId::RrFireflyClamp,
+        label: "RR Firefly Clamp",
+        home: Tab::Graphics,
+        advanced: false,
+        when: When::Now,
+        control: Control::Slider,
+        options: &[
+            "Off", "32.0", "16.0", "12.0", "8.0", "6.0", "4.0", "3.0", "2.0", "1.5", "1.0",
+            "0.75", "0.50", "0.35", "0.25", "0.15",
+        ],
+        default: 0,
+        blurb: [
+            "Per-pixel HDR soft-knee ceiling on Beer RR reflections.",
+            "Tames wood/metal white spikes without blur; live.",
+        ],
+    },
+    SettingSpec {
+        id: SettingId::LocalBubbleScale,
+        label: "Local Shadow Bubble",
+        home: Tab::Graphics,
+        advanced: false,
+        when: When::Now,
+        control: Control::Slider,
+        options: &[
+            "Off", "1.25", "1.50", "1.75", "2.00", "2.25", "2.50", "2.75", "3.00", "3.50",
+            "4.00", "4.50", "5.00", "5.50", "6.00",
+        ],
+        default: 0,
+        blurb: [
+            "Scales the sharp close-up local-light shadow bubble radius.",
+            "Higher keeps night shadows crisp farther away; live.",
+        ],
+    },
+    SettingSpec {
+        id: SettingId::CsmLambda,
+        label: "Sun Cascade Lambda",
+        home: Tab::Graphics,
+        advanced: false,
+        when: When::Now,
+        control: Control::Slider,
+        options: &[
+            "Stock", "0.95", "0.90", "0.86", "0.82", "0.78", "0.74", "0.70", "0.65", "0.60",
+            "0.55", "0.50",
+        ],
+        default: 0,
+        blurb: [
+            "Adjusts daytime CSM sun shadow cascade split distribution.",
+            "Lower pushes sharp Cascade 0 farther (recommended: 0.78); live.",
         ],
     },
 ];

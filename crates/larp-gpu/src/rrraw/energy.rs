@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -41,9 +42,56 @@ pub(crate) struct PackedTarget<'a> {
     pub format: DXGI_FORMAT,
 }
 
-const ROOT: &str = "RootConstants(num32BitConstants=12, b0), DescriptorTable(SRV(t0, numDescriptors=6), UAV(u0, numDescriptors=2))";
+const ROOT: &str = "RootConstants(num32BitConstants=13, b0), DescriptorTable(SRV(t0, numDescriptors=6), UAV(u0, numDescriptors=2))";
 
-const COUNTS_ROOT: &str = "RootConstants(num32BitConstants=12, b0), DescriptorTable(SRV(t0, numDescriptors=6), UAV(u0, numDescriptors=3))";
+const COUNTS_ROOT: &str = "RootConstants(num32BitConstants=13, b0), DescriptorTable(SRV(t0, numDescriptors=6), UAV(u0, numDescriptors=3))";
+
+static FIREFLY_CLAMP_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
+static FIREFLY_CLAMP_INIT: Once = Once::new();
+
+pub(crate) fn parse_firefly_clamp(raw: Option<&str>) -> f32 {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return 0.0;
+    };
+    if matches!(text.to_ascii_lowercase().as_str(), "off" | "default" | "none" | "0" | "0.0") {
+        return 0.0;
+    }
+    match text.parse::<f32>() {
+        Ok(v) if v.is_finite() && (0.10..=64.0).contains(&v) => v,
+        _ => {
+            tracing::warn!("LARP_RR_FIREFLY_CLAMP={text}: expected Off or float in 0.10..=64.0; keeping Off");
+            0.0
+        }
+    }
+}
+
+fn ensure_firefly_clamp_init() {
+    FIREFLY_CLAMP_INIT.call_once(|| {
+        let ceil = parse_firefly_clamp(std::env::var("LARP_RR_FIREFLY_CLAMP").ok().as_deref());
+        FIREFLY_CLAMP_BITS.store(ceil.to_bits(), Ordering::Relaxed);
+        if ceil > 0.0 {
+            tracing::info!(firefly_clamp = ceil, "Beer RR: specular firefly clamp active (LARP_RR_FIREFLY_CLAMP)");
+        }
+    });
+}
+
+/// Returns the live Beer RR per-pixel HDR firefly clamp ceiling in exposure-normalized luma (`0.0` = Off).
+pub fn firefly_clamp() -> f32 {
+    ensure_firefly_clamp_init();
+    f32::from_bits(FIREFLY_CLAMP_BITS.load(Ordering::Relaxed))
+}
+
+/// Live-updates the Beer RR per-pixel HDR firefly clamp ceiling (`0.0` = Off; applies next frame).
+pub fn set_firefly_clamp(ceil: f32) {
+    ensure_firefly_clamp_init();
+    let clamped = if ceil.is_finite() && ceil > 0.0 {
+        ceil.clamp(0.10, 64.0)
+    } else {
+        0.0
+    };
+    FIREFLY_CLAMP_BITS.store(clamped.to_bits(), Ordering::Relaxed);
+    tracing::info!(firefly_clamp = clamped, "Beer RR: specular firefly clamp updated live");
+}
 
 pub(super) const PACKING: &str = r#"
 uint pack_title_rgb9e5(float3 color) {
@@ -135,7 +183,7 @@ pub(crate) struct Plan<'a> {
     slot: DescriptorSlot,
     reads: [ReadView<'a>; 6],
     writes: [WriteView<'a>; 2],
-    words: [u32; 12],
+    words: [u32; 13],
     groups: [u32; 2],
     counts: Option<(u64, WordBuffers)>,
 }
@@ -232,7 +280,7 @@ fn bindings<'a>(
     targets: [PackedTarget<'a>; 2],
     extent: [u32; 2],
     settings: Params<'a>,
-) -> Result<([ReadView<'a>; 6], [WriteView<'a>; 2], [u32; 12]), &'static str> {
+) -> Result<([ReadView<'a>; 6], [WriteView<'a>; 2], [u32; 13]), &'static str> {
     let blend = settings.force_unit_factor;
     if !(0.0..=1.0).contains(&blend) {
         return Err("raw reflection unit-factor blend must be finite and in 0.0..=1.0");
@@ -285,6 +333,7 @@ fn bindings<'a>(
         extent[0],
         extent[1],
         u32::from(half),
+        firefly_clamp().to_bits(),
     ];
     Ok((reads, outputs, words))
 }
@@ -1038,6 +1087,7 @@ cbuffer Set : register(b0) {
     uint width;
     uint height;
     uint half_rays;
+    float firefly_ceil;
 };
 Texture2D<float4> samples : register(t0);
 Texture2D<uint> rays : register(t1);
@@ -1094,6 +1144,19 @@ float blend_factor(float factor) {
     return factor * (1.0 - unit_factor_blend) + unit_factor_blend;
 }
 #endif
+
+float3 clamp_firefly(float3 rgb, float ceil_ev, float out_scale, float exp_v, bool valid_params) {
+    if (!(ceil_ev > 0.0) || !valid_params)
+        return rgb;
+    float ev_luma = (dot(rgb, LUMA) / out_scale) * exp_v;
+    float knee = ceil_ev * 0.5;
+    if (isfinite(ev_luma) && ev_luma > knee) {
+        float excess = ev_luma - knee;
+        float compressed = knee + (excess * knee) / (excess + knee);
+        rgb *= (compressed / ev_luma);
+    }
+    return rgb;
+}
 
 void store_sample(uint2 p, float3 rgb) {
     rgb.r = (flags & 16u) != 0u ? rgb.r * tint_scale(flags) : rgb.r;
@@ -1210,7 +1273,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 #endif
                 raw = finite_radiance(raw) * scale;
             }
-            store_sample(dtid.xy, filled ? 0.0 : raw);
+            store_sample(dtid.xy, filled ? 0.0 : clamp_firefly(raw, firefly_ceil, out_scale, exp_v, valid_params));
         }
         return;
     }
@@ -1272,7 +1335,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
     uint wy = gtid.y + 4u;
     float2 yr0 = tile_yr[ly * 32u + lx];
     if (!valid_roughness) {
-        store_sample(dtid.xy, filled ? 0.0 : own_rgb);
+        store_sample(dtid.xy, filled ? 0.0 : clamp_firefly(own_rgb, firefly_ceil, out_scale, exp_v, valid_params));
         return;
     }
 
@@ -1310,7 +1373,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
     factor = blend_factor(factor);
 #endif
     float3 weighted = finite_radiance(own_rgb);
-    store_sample(dtid.xy, weighted * factor);
+    store_sample(dtid.xy, clamp_firefly(weighted * factor, firefly_ceil, out_scale, exp_v, valid_params));
 }
 "#;
 
@@ -2263,6 +2326,21 @@ void main(uint3 id : SV_DispatchThreadID) {
             wrong.u32_words().into_iter().map(red).collect::<Vec<_>>(),
             [4.0, 0.0, 4.0, 0.0, 0.0]
         );
+    }
+
+    #[test]
+    fn rrraw_energy_firefly_clamp_parses_and_compiles() {
+        assert_eq!(parse_firefly_clamp(None), 0.0);
+        assert_eq!(parse_firefly_clamp(Some("Off")), 0.0);
+        assert_eq!(parse_firefly_clamp(Some("0")), 0.0);
+        assert!((parse_firefly_clamp(Some("4.0")) - 4.0).abs() < 1e-6);
+        assert!((parse_firefly_clamp(Some("0.25")) - 0.25).abs() < 1e-6);
+        assert_eq!(parse_firefly_clamp(Some("999.0")), 0.0);
+        assert_eq!(parse_firefly_clamp(Some("bogus")), 0.0);
+        let text = format!("#define RS \"{ROOT}\"\n{PACKING}\n{SOURCE}");
+        let code = crate::host::compile(&text, s!("main"), s!("cs_5_1"))
+            .expect("energy.rs HLSL with firefly_ceil compiles");
+        assert!(!code.is_empty());
     }
 
     #[test]

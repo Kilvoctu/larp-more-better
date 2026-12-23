@@ -39,7 +39,10 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use store::{first_person_key, is_open};
-pub use overlay::{OverlaySettings, overlay_boot};
+pub use overlay::{
+    OverlaySettings, csm_lambda, local_bubble_scale, overlay_boot, set_csm_lambda,
+    set_local_bubble_scale,
+};
 
 pub(crate) fn overlay_ready() -> bool {
     state().is_some()

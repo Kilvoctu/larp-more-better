@@ -1,3 +1,6 @@
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use larp_game::settings::When;
 use larp_gpu::tonemap::Field as HdrField;
 use larp_ingame_ui::settings::{self as ui, value};
@@ -39,6 +42,61 @@ const LATENCY_TOKENS: [&str; 4] = ["off", "reflex", "reflex_boost", "frame_warp"
 const UPSCALERS: [&str; 6] = ["dlss", "fsr", "xess", "off", "dlss-rr", "dittosr"];
 const DLSS: &str = "dlss";
 const DLSS_RR: &str = "dlss-rr";
+
+static LOCAL_BUBBLE_SCALE: OnceLock<AtomicU32> = OnceLock::new();
+static CSM_LAMBDA: OnceLock<AtomicU32> = OnceLock::new();
+
+fn local_bubble_cell() -> &'static AtomicU32 {
+    LOCAL_BUBBLE_SCALE.get_or_init(|| {
+        let initial = std::env::var("LARP_LOCAL_BUBBLE_SCALE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|&v| v.is_finite() && (1.0..=6.0).contains(&v))
+            .unwrap_or(0.0);
+        AtomicU32::new(initial.to_bits())
+    })
+}
+
+/// Live local-shadow bubble radius scale (`0.0` = stock, `1.0..=6.0` = active multiplier).
+pub fn local_bubble_scale() -> f32 {
+    f32::from_bits(local_bubble_cell().load(Ordering::Relaxed))
+}
+
+/// Updates the live local-shadow bubble radius scale (`0.0` = stock, `1.0..=6.0`).
+pub fn set_local_bubble_scale(scale: f32) {
+    let clamped = if scale.is_finite() && scale > 1.0 {
+        scale.clamp(1.0, 6.0)
+    } else {
+        0.0
+    };
+    local_bubble_cell().store(clamped.to_bits(), Ordering::Relaxed);
+}
+
+fn csm_lambda_cell() -> &'static AtomicU32 {
+    CSM_LAMBDA.get_or_init(|| {
+        let initial = std::env::var("LARP_CSM_LAMBDA")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|&v| v.is_finite() && (0.10..=0.99).contains(&v))
+            .unwrap_or(0.0);
+        AtomicU32::new(initial.to_bits())
+    })
+}
+
+/// Live CSM PSSM lambda override (`0.0` = stock, `0.10..=0.99` = active lambda).
+pub fn csm_lambda() -> f32 {
+    f32::from_bits(csm_lambda_cell().load(Ordering::Relaxed))
+}
+
+/// Updates the live CSM PSSM lambda override (`0.0` = stock, `0.10..=0.99`).
+pub fn set_csm_lambda(lambda: f32) {
+    let clamped = if lambda.is_finite() && (0.10..=0.99).contains(&lambda) {
+        lambda
+    } else {
+        0.0
+    };
+    csm_lambda_cell().store(clamped.to_bits(), Ordering::Relaxed);
+}
 const UPSCALER: &str = "upscaler";
 const PAD_CHORD: &str = "overlay_pad_chord";
 const DLSS_PRESET: &str = "dlss_preset";
@@ -174,6 +232,33 @@ fn link(id: SettingId) -> Link {
         },
         SettingId::HdrBrightness => Link::Kept {
             key: HDR_BRIGHTNESS, var: Some("LARP_HDR_BRIGHTNESS"), values: &HDR_BRIGHTNESS_STEPS, takes: Takes::Now,
+        },
+        SettingId::RrFireflyClamp => Link::Kept {
+            key: "rr_firefly_clamp",
+            var: None,
+            values: &[
+                "Off", "32.0", "16.0", "12.0", "8.0", "6.0", "4.0", "3.0", "2.0", "1.5", "1.0",
+                "0.75", "0.50", "0.35", "0.25", "0.15",
+            ],
+            takes: Takes::Now,
+        },
+        SettingId::LocalBubbleScale => Link::Kept {
+            key: "local_bubble_scale",
+            var: None,
+            values: &[
+                "Off", "1.25", "1.50", "1.75", "2.00", "2.25", "2.50", "2.75", "3.00", "3.50",
+                "4.00", "4.50", "5.00", "5.50", "6.00",
+            ],
+            takes: Takes::Now,
+        },
+        SettingId::CsmLambda => Link::Kept {
+            key: "csm_lambda",
+            var: None,
+            values: &[
+                "Stock", "0.95", "0.90", "0.86", "0.82", "0.78", "0.74", "0.70", "0.65", "0.60",
+                "0.55", "0.50",
+            ],
+            takes: Takes::Now,
         },
         SettingId::SharpenMode => Link::Kept {
             key: "sharpen_mode", var: Some("LARP_SHARPEN_MODE"), values: &SHARPEN_MODES, takes: Takes::Now,
@@ -788,6 +873,30 @@ pub(super) fn apply(s: &mut State, id: SettingId, v: u16) -> Result<Takes, HostE
                 SettingId::HdrBrightness => {
                     larp_gpu::tonemap::set_brightness(kept.parse().map_err(|_| HostError::Rejected)?);
                 }
+                SettingId::RrFireflyClamp => {
+                    let val = if *kept == "Off" {
+                        0.0
+                    } else {
+                        kept.parse().map_err(|_| HostError::Rejected)?
+                    };
+                    larp_gpu::rrraw::set_firefly_clamp(val);
+                }
+                SettingId::LocalBubbleScale => {
+                    let val = if *kept == "Off" {
+                        0.0
+                    } else {
+                        kept.parse().map_err(|_| HostError::Rejected)?
+                    };
+                    set_local_bubble_scale(val);
+                }
+                SettingId::CsmLambda => {
+                    let val = if *kept == "Stock" {
+                        0.0
+                    } else {
+                        kept.parse().map_err(|_| HostError::Rejected)?
+                    };
+                    set_csm_lambda(val);
+                }
                 SettingId::SharpenMode => {
                     larp_gpu::sharpen::set_mode(sharpen_mode(v).ok_or(HostError::Rejected)?)
                 }
@@ -965,6 +1074,32 @@ pub(super) fn shown(s: &State, id: SettingId) -> Option<u16> {
         Link::Session => Some(u16::from(s.store.raw_tweaks)),
         Link::Template => Some(shown_template(s)),
         Link::Kept { key, var, values, .. } => {
+            if id == SettingId::RrFireflyClamp
+                || id == SettingId::LocalBubbleScale
+                || id == SettingId::CsmLambda
+            {
+                let cur = match id {
+                    SettingId::RrFireflyClamp => larp_gpu::rrraw::firefly_clamp(),
+                    SettingId::LocalBubbleScale => local_bubble_scale(),
+                    SettingId::CsmLambda => csm_lambda(),
+                    _ => 0.0,
+                };
+                if cur <= 0.0 {
+                    return Some(0);
+                }
+                let mut best_idx = 1usize;
+                let mut best_err = f32::INFINITY;
+                for (i, &opt) in values.iter().enumerate().skip(1) {
+                    if let Ok(v) = opt.parse::<f32>() {
+                        let err = (v - cur).abs();
+                        if err < best_err {
+                            best_err = err;
+                            best_idx = i;
+                        }
+                    }
+                }
+                return Some(best_idx as u16);
+            }
             if !s.store.edited.contains(key) && let Some(v) = s.store.startup_switches.as_ref().and_then(|boot| boot.choice(id)) {
                 return Some(v);
             }
@@ -1310,6 +1445,30 @@ fn stage_lmb_persist(
     let picks: Vec<usize> = match link(id) {
         Link::Kept { key, values, .. } => {
             let kept = values.get(usize::from(v)).ok_or(HostError::Rejected)?;
+            if id == SettingId::RrFireflyClamp {
+                let value = (*kept != "Off").then(|| core::LmbValue::from(*kept));
+                return Ok(Some(PendingLmbEdit::Canonical {
+                    section: "overrides",
+                    key: "LARP_RR_FIREFLY_CLAMP",
+                    value,
+                }));
+            }
+            if id == SettingId::LocalBubbleScale {
+                let value = (*kept != "Off").then(|| core::LmbValue::from(*kept));
+                return Ok(Some(PendingLmbEdit::Canonical {
+                    section: "overrides",
+                    key: "LARP_LOCAL_BUBBLE_SCALE",
+                    value,
+                }));
+            }
+            if id == SettingId::CsmLambda {
+                let value = (*kept != "Stock").then(|| core::LmbValue::from(*kept));
+                return Ok(Some(PendingLmbEdit::Canonical {
+                    section: "overrides",
+                    key: "LARP_CSM_LAMBDA",
+                    value,
+                }));
+            }
             let to = (!kept.is_empty()).then_some(*kept);
             store::set_cached_value(s, key, to);
             return Ok(Some(PendingLmbEdit::MenuValue { key, value: to }));

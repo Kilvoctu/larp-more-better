@@ -6,6 +6,7 @@ pub(crate) mod indirect;
 pub(crate) mod layers;
 pub mod state;
 
+pub use energy::{firefly_clamp, set_firefly_clamp};
 pub use state::{ArmReport, TitleMode, arm, armed, frame_token, issue_token, requested, wanted};
 
 use crate::descriptor::View;

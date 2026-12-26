@@ -1,0 +1,88 @@
+name: build launcher (private, unsigned)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-launcher-more-better-private
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Preserve LF line endings for signed fixtures
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - name: Verify signed v0.6 fixture is byte-exact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = 'launcher\compat\v0.6'
+          $signed = [IO.File]::ReadAllBytes((Join-Path $dir 'index.sha256'))
+          if ($signed.Contains([byte]13)) { throw 'index.sha256 has CRLF: its Ed25519 signature will fail' }
+          if ((Get-Item (Join-Path $dir 'index.sig')).Length -ne 64) { throw 'index.sig has wrong length' }
+          if ((Get-Item (Join-Path $dir 'fixture.pub')).Length -ne 32) { throw 'fixture.pub has wrong length' }
+          foreach ($line in [Text.Encoding]::UTF8.GetString($signed).Split([char]10)) {
+            if (-not $line.Trim()) { continue }
+            $parts = $line -split '  ', 2
+            $got = (Get-FileHash -LiteralPath (Join-Path $dir $parts[1]) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne $parts[0]) { throw "signed fixture mismatch: $($parts[1])" }
+          }
+          Write-Host 'Signed v0.6 fixture verified (LF, all digests match).'
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { rustup toolchain install }
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            launcher
+
+      - name: Build launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location launcher
+          try {
+            cargo build --release --locked -p larp-launcher
+            if ($LASTEXITCODE -ne 0) { throw 'the launcher build failed' }
+          } finally { Pop-Location }
+          $src = 'launcher\target\release\larp-launcher.exe'
+          if (-not (Test-Path -LiteralPath $src)) { throw 'launcher\target\release\larp-launcher.exe was not produced' }
+          $got = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant()
+          $upstream = '22da406d3a7934779545ca958ecbd1629ed62e6a6fe1b2ec9bc4bd47d9199b88'
+          Write-Host "built larp-launcher.exe $got (upstream $upstream)"
+
+      - name: Assemble launcher artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $PWD 'stage'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item -LiteralPath 'launcher\target\release\larp-launcher.exe' -Destination (Join-Path $stage 'larp-launcher.exe') -Force
+          $hash = (Get-FileHash -LiteralPath (Join-Path $stage 'larp-launcher.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Value "$hash  larp-launcher.exe" -Encoding ascii
+          Get-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt')
+
+      - name: Upload launcher (unsigned, artifact-only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: larp-launcher-private-${{ github.sha }}
+          path: stage
+          if-no-files-found: error
+          retention-days: 14

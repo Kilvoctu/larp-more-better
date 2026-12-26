@@ -157,11 +157,20 @@ extern "system" fn license_for_durables_async(
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    let store_id = text(store_id).unwrap_or_default();
-    if first_ask(&store_id) {
-        tracing::info!(store_id, "store: durable licence asked, not owned");
+    let asked = text(store_id).unwrap_or_default();
+    let owned = ["9PN4LLBR8RCH", "9PLVSSH8849X"];
+
+    let is_owned = owned.iter().any(|id| id.eq_ignore_ascii_case(&asked));
+
+    if first_ask(&asked) {
+        tracing::info!(
+            store_id = %asked,
+            owned = is_owned,
+            "store: durable licence asked (hardcoded)"
+        );
     }
-    license_for(false, block)
+
+    license_for(is_owned, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
     xasync::result(block, (&raw const LICENSE_CALL).cast(), out)

@@ -17,10 +17,31 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
+      - name: Preserve LF line endings for signed fixtures
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           submodules: recursive
+
+      - name: Verify signed v0.6 fixture is byte-exact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = 'launcher\compat\v0.6'
+          $signed = [IO.File]::ReadAllBytes((Join-Path $dir 'index.sha256'))
+          if ($signed.Contains([byte]13)) { throw 'index.sha256 has CRLF: its Ed25519 signature will fail' }
+          if ((Get-Item (Join-Path $dir 'index.sig')).Length -ne 64) { throw 'index.sig has wrong length' }
+          if ((Get-Item (Join-Path $dir 'fixture.pub')).Length -ne 32) { throw 'fixture.pub has wrong length' }
+          foreach ($line in [Text.Encoding]::UTF8.GetString($signed).Split([char]10)) {
+            if (-not $line.Trim()) { continue }
+            $parts = $line -split '  ', 2
+            $got = (Get-FileHash -LiteralPath (Join-Path $dir $parts[1]) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne $parts[0]) { throw "signed fixture mismatch: $($parts[1])" }
+          }
+          Write-Host 'Signed v0.6 fixture verified (LF, all digests match).'
 
       - name: Rust toolchain (rust-toolchain.toml)
         shell: pwsh
@@ -35,7 +56,6 @@ jobs:
           workspaces: |
             .
             launcher
-            tools/larp-hal
             tools/larp-convert
             tools/larp-baker
             tools/scarlett-gut
@@ -61,15 +81,7 @@ jobs:
           if (-not (Test-Path -LiteralPath 'target\dist\larp_runtime.dll')) { throw 'target\dist\larp_runtime.dll was not produced' }
           if (-not (Test-Path -LiteralPath 'target\dist\larp-shader-baker.exe')) { throw 'target\dist\larp-shader-baker.exe was not produced' }
 
-      - name: Build znver5 runtime (dist profile)
-        shell: pwsh
-        run: |
-          $env:RUSTFLAGS = '-C target-cpu=znver5'
-          cargo build --profile dist --locked -p larp --target-dir target\dist-znver5
-          if ($LASTEXITCODE -ne 0) { throw 'the znver5 build failed' }
-          if (-not (Test-Path -LiteralPath 'target\dist-znver5\larp_runtime.dll')) { throw 'target\dist-znver5\larp_runtime.dll was not produced' }
-
-      - name: Build HAL, launcher and offline tools
+      - name: Build launcher and offline tools
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -81,7 +93,6 @@ jobs:
             } finally { Pop-Location }
           }
           Invoke-Cargo 'launcher' @('build', '--release', '--locked', '-p', 'larp-launcher')
-          Invoke-Cargo 'tools\larp-hal' @('build', '--release', '--locked')
           Invoke-Cargo 'tools\larp-convert' @('build', '--release', '--locked')
           Invoke-Cargo 'tools\larp-baker' @('build', '--release', '--locked')
           Invoke-Cargo 'tools\scarlett-gut' @('build', '--release', '--locked')
@@ -89,11 +100,13 @@ jobs:
       - name: Fetch pinned v0.9.0 runtime and assemble private package
         shell: pwsh
         run: |
-          # Runtime DLLs and detour manifests come from the pinned public v0.9.0 ZIP.
-          # No game assets. Every compiled component is replaced with one built from this commit.
+          # Runtime DLLs and detour manifests come from the pinned public v0.9.1 ZIP.
+          # No game assets. Compiled components are replaced with ones built from this commit,
+          # except tools\larp_hal.dll: larp-convert.exe pins its exact SHA-256 (HAL_SHA), so
+          # the upstream Cut 10c HAL must stay pinned for Native Setup to succeed.
           $ErrorActionPreference = 'Stop'
-          $url = 'https://github.com/larp-more-better/larp-more-better/releases/download/v0.9.0/LarpMoreBetter-0.9.0-Moonshot.zip'
-          $want = '34c116ac915a5f92837eb8f46fc3e67650c3c96d0df014c5ce8ea36ea7a47516'
+          $url = 'https://github.com/larp-more-better/larp-more-better/releases/download/v0.9.1/LarpMoreBetter-0.9.1.zip'
+          $want = 'a44db6623a56bd8c9e6d87cfacc866fbc35ff859baed8e57d44129235f164867'
           $zip = Join-Path $PWD 'upstream-runtime.zip'
           Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 1800
           $got = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -111,6 +124,11 @@ jobs:
 
           $manifestPath = Join-Path $stage 'release-manifest.json'
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          # larp-convert.exe --readonly-text requires this exact Cut 10c HAL.
+          $halSha = '66b97a85d0c9a94ba7425bc1725d70452f388ab5f7b114b9e2599e7c243782bb'
+          if ($manifest.files.'tools/larp_hal.dll'.sha256 -ne $halSha) {
+            throw "pinned Cut 10c HAL hash changed: $($manifest.files.'tools/larp_hal.dll'.sha256) (wanted $halSha)"
+          }
           # Strictly verify every pinned third-party file we keep from upstream.
           foreach ($prop in $manifest.files.PSObject.Properties) {
             $p = Join-Path $stage $prop.Name
@@ -122,8 +140,6 @@ jobs:
           # Replace upstream's compiled components with ones built from this commit.
           $replacements = [ordered]@{
             'tools\larp_runtime.dll'        = 'target\dist\larp_runtime.dll'
-            'tools\larp_runtime_znver5.dll' = 'target\dist-znver5\larp_runtime.dll'
-            'tools\larp_hal.dll'            = 'tools\larp-hal\target\release\larp_hal.dll'
             'larp-launcher.exe'             = 'launcher\target\release\larp-launcher.exe'
             'tools\larp-convert.exe'        = 'tools\larp-convert\target\release\larp-convert.exe'
             'tools\larp-baker.exe'          = 'tools\larp-baker\target\release\larp-baker.exe'
@@ -157,18 +173,18 @@ jobs:
             version = $version
             commit = $commit
             built = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-            track = 'private-0.9.0'
+            track = 'private-0.9.1'
           } | ConvertTo-Json
           Set-Content -LiteralPath (Join-Path $stage 'version.json') -Value $versionJson -Encoding utf8
 
           Set-Content -LiteralPath (Join-Path $stage 'BUILD.txt') -Encoding utf8 -Value @(
-            'larp-more-better private Windows x64 build (0.9.0 native line)',
+            'larp-more-better private Windows x64 build (0.9.1 native line)',
             "version=$version",
             "engine_commit=$commit",
-            'cpu_variants=x86-64-v3 (tools\larp_runtime.dll) + znver5',
+            'cpu_variants=x86-64-v3 (tools\larp_runtime.dll); znver5 = pinned upstream',
             'cache_version=v090-1 (0.8.x shader caches not reused)',
             'updates=off by private lmb.toml; unsigned, artifact-only',
-            'launcher=included (same as upstream 0.9.0)'
+            'launcher=included (same as upstream 0.9.1)'
           )
 
           $extra = @('env.ini', 'version.json', 'BUILD.txt', 'shader_tune_table.json')

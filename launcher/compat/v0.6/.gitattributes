@@ -1,2 +1,4 @@
 index.sig binary
 fixture.pub binary
+index.sha256 binary
+*.json binary

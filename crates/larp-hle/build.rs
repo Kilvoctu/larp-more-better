@@ -206,6 +206,20 @@ struct Config {
     isa: Vec<&'static str>,
 }
 
+/// clang-cl cannot resolve `#include` paths through a Windows verbatim
+/// (`\\?\`) prefix, which `Path::canonicalize` produces on some runners.
+/// Hand the compiler plain drive-letter paths and prefix-map the same form.
+fn clang_path(path: &Path) -> OsString {
+    let text = path.as_os_str().to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return OsString::from(rest);
+        }
+    }
+    path.as_os_str().to_owned()
+}
+
 fn prefix_maps(
     compiler: &Compiler,
     root: &Path,
@@ -213,8 +227,8 @@ fn prefix_maps(
     cflags: &[OsString],
 ) -> Vec<(PathBuf, &'static str)> {
     let mut maps = vec![
-        (root.to_path_buf(), "opus-1.5.2"),
-        (out_dir.to_path_buf(), "larp-opus"),
+        (PathBuf::from(clang_path(root)), "opus-1.5.2"),
+        (PathBuf::from(clang_path(out_dir)), "larp-opus"),
     ];
     if let Ok(out) = compiler
         .command()
@@ -229,7 +243,7 @@ fn prefix_maps(
     }
     for pair in cflags.windows(2) {
         if matches!(pair[0].to_str(), Some("/imsvc" | "-imsvc")) {
-            maps.push((PathBuf::from(&pair[1]), "sdk"));
+            maps.push((PathBuf::from(clang_path(Path::new(&pair[1]))), "sdk"));
         }
     }
     maps
@@ -293,7 +307,7 @@ fn base_flags(root: &Path, config: &Config) -> Vec<OsString> {
     }
     for dir in ["include", ".", "celt", "silk", "silk/float", "src"] {
         let mut flag = OsString::from("-I");
-        flag.push(root.join(dir).as_os_str());
+        flag.push(clang_path(&root.join(dir)));
         flags.push(flag);
     }
     flags.extend(config.isa.iter().map(OsString::from));
@@ -335,7 +349,7 @@ fn compile_all(root: &Path, out_dir: &Path, units: &[Unit], config: &Config) -> 
                         .current_dir(out_dir)
                         .args(&flags)
                         .args(&unit.extra)
-                        .arg(&unit.source)
+                        .arg(clang_path(&unit.source))
                         .arg(format!("/Fo{}", names[i]))
                         .output();
                     let failed = match out {
@@ -475,4 +489,27 @@ fn main() {
     println!("cargo:rustc-cfg=native_opus");
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=opus");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clang_path;
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    #[test]
+    fn clang_path_drops_verbatim_drive_prefix_for_clang_cl() {
+        assert_eq!(
+            clang_path(Path::new(r"\\?\D:\a\larp-more-better\third-party\opus-1.5.2\celt")),
+            OsString::from(r"D:\a\larp-more-better\third-party\opus-1.5.2\celt")
+        );
+        assert_eq!(
+            clang_path(Path::new(r"D:\a\larp-more-better\celt")),
+            OsString::from(r"D:\a\larp-more-better\celt")
+        );
+        assert_eq!(
+            clang_path(Path::new(r"\\?\UNC\server\share\celt")),
+            OsString::from(r"\\?\UNC\server\share\celt")
+        );
+    }
 }

@@ -1,8 +1,8 @@
-# Larp More Better v0.9.0 — Moonshot
+# Larp More Better v0.9.1 — Hotfix
 
 General-purpose Windows x64 compatibility and translation runtime for Xbox Series (GDK) titles.
 
-[Download for Windows x64](https://github.com/larp-more-better/larp-more-better/releases/download/v0.9.0/LarpMoreBetter-0.9.0-Moonshot.zip) | [Release notes](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.9.0) | [GitHub mirror](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.9.0) | [GPL-3.0 corresponding source](https://git.gtahub.st/larp-more-better/larp-more-better/archive/v0.9.0.zip) | [Credits and build lineage](CREDITS.md)
+[Download for Windows x64](https://github.com/larp-more-better/larp-more-better/releases/download/v0.9.1/LarpMoreBetter-0.9.1.zip) | [Release notes](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.9.1) | [GitHub mirror](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.9.1) | [GPL-3.0 corresponding source](https://git.gtahub.st/larp-more-better/larp-more-better/archive/v0.9.1.zip) | [Credits and build lineage](CREDITS.md)
 
 > **No proprietary title files or copyrighted game assets are included.** You must supply your own legally owned Xbox Series (GDK) title directory.
 

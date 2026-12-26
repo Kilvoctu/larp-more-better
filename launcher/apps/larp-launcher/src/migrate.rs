@@ -103,7 +103,6 @@ pub fn is_dead_option_key(key: &str) -> bool {
 pub struct MigrationReport {
     pub migrated: bool,
     pub tree_tess_carryover: bool,
-    pub movies_off_warning: bool,
     #[serde(default)]
     pub shader_replace_normalized: bool,
     #[serde(default)]
@@ -423,12 +422,6 @@ fn existing_config(root: &Path) -> Result<(LmbConfig, MigrationReport)> {
                 "tree_tessellation_enabled is on; disable it for much better foliage FPS and stability."
                     .into(),
             );
-    }
-    if cfg.graphics.movies == "off" {
-        report.movies_off_warning = true;
-        report
-            .warnings
-            .push("movies = off breaks in-game TVs; switch to movies = intro.".into());
     }
     Ok((cfg, report))
 }
@@ -786,14 +779,7 @@ fn migrate_from_legacy_locked(
                 "movies" => {
                     let m = v.to_ascii_lowercase();
                     if matches!(m.as_str(), "intro" | "all" | "off") {
-                        if m == "off" {
-                            report.movies_off_warning = true;
-                            report.warnings.push(
-                                "Migrated movies = off from options.ini; note this breaks in-game TVs (recommend movies = intro)."
-                                    .into(),
-                            );
-                        }
-                        cfg.graphics.movies = m;
+                        cfg.graphics.movies = if m == "intro" { "off".into() } else { m };
                         report.migrated_keys.push("graphics.movies".into());
                     }
                 }
@@ -1624,7 +1610,7 @@ dlc_old = 1
         let (cfg, report) = migrate_if_needed(root)?;
         assert!(report.migrated);
         assert!(report.tree_tess_carryover);
-        assert!(report.movies_off_warning);
+        assert!(!report.warnings.iter().any(|w| w.contains("movies")));
         assert!(report.dropped_dead_keys >= 12);
         assert!(report.archived_dir.as_ref().is_some_and(|p| p.is_dir()));
 

@@ -608,7 +608,8 @@ mod tests {
         assert_eq!(startup_mode("all"), Mode::Off);
         assert_eq!(startup_mode("intro"), Mode::Intro);
         assert_eq!(startup_mode("once"), Mode::NotLooping);
-        assert_eq!(startup_mode("off"), Mode::All);
+        assert_eq!(startup_mode("off"), Mode::Intro);
+        assert_eq!(startup_mode("on"), Mode::Off);
     }
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);

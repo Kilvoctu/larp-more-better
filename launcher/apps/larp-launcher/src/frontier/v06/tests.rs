@@ -179,6 +179,27 @@ fn compare(l: &Legacy, c: &Case) -> Result<()> {
 }
 
 #[test]
+fn startup_movies_never_disable_in_game_video() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let l = legacy::load()?;
+    for (value, intro, bink) in [
+        ("intro", Some("1"), None),
+        ("off", Some("1"), None),
+        ("all", None, None),
+        ("once", None, Some("1")),
+    ] {
+        let mut options = l.plan.shipped.clone();
+        options.insert("movies".into(), value.into());
+        let (env, _) = scoped_env(
+            d.path(), &l, &options, &Map::new(), &Map::new(), &Host::default(),
+        )?;
+        assert_eq!(env.get("LARP_SKIP_INTRO").map(String::as_str), intro, "{value}");
+        assert_eq!(env.get("LARP_SKIP_BINK").map(String::as_str), bink, "{value}");
+    }
+    Ok(())
+}
+
+#[test]
 fn frontier_v06_parity() -> Result<()> {
     let l = legacy::load()?;
     let cases: Vec<Case> =

@@ -662,6 +662,7 @@ function New-NumberSlider($parent, [string]$key, [int]$x, [int]$y, [int]$w, [swi
 }
 function Add-Choice([string]$key, [string]$label, [object[]]$items, [string]$fallback, [string]$hint) {
     $value = Get-Opt $key $fallback
+    if ($key -eq 'movies' -and $value -eq 'intro') { $value = 'off' }
     $list = [System.Collections.Generic.List[object]]::new()
     foreach ($i in $items) { $list.Add($i) }
     $at = -1
@@ -1200,7 +1201,7 @@ $script:col = 0
 Add-Heading 'Start'
 $consoles = @(@('Xbox Series X (best picture, 12 GB+ video memory)', 'x'), @('Xbox Series S (for cards with 8 GB)', 's'))
 $cConsole = Add-Choice '_console' 'Console' $consoles $console 'Which Xbox the game thinks it runs on. Series X: full detail and textures (12 GB+ of video memory). Series S: lower detail for 8 GB cards. Ultrawide and 16:10 sizes need the Series X.'
-Add-Choice 'movies' 'Intro and movies' @(@('Play them (the game''s)', 'off'), @('Skip the intro', 'intro'), @('Skip logos and intros', 'once'), @('Skip every movie', 'all')) 'off' 'Skip the intro: straight to the menu, no later movie skipped. Logos and intros: startup logos and intro only (keeps in-world TVs playing). Every movie: the looping menu backgrounds too, which then stay dark. Controls Bink movie playback.' | Out-Null
+Add-Choice 'movies' 'Startup movies' @(@('On', 'all'), @('Off', 'off'), @('Skip logos and intro', 'once')) 'off' 'Off skips the intro. In-game videos still play.' | Out-Null
 $leftEnd = $script:y
 $script:col = 570; $script:y = $startTop + 26
 Start-Group

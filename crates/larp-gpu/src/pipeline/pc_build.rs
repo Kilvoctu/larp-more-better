@@ -771,12 +771,22 @@ mod tests {
     }
 
     #[test]
+    fn the_title_temporal_resolve_binds_unless_steady_is_requested() {
+        crate::shader_replace::open().unwrap();
+        let (hash, stage) = ("34fb51b8a0312e82", "compute");
+        assert!(native::candidate(hash, stage).is_none());
+        let mut shader = steady_translation(&policies());
+        let title = shader.dxil.clone();
+        assert!(!admit_replacement(hash, stage, &mut shader, native::candidate(hash, stage)));
+        assert_eq!(shader.dxil, title);
+    }
+
+    #[test]
     fn the_steady_resolve_binds_natively_and_is_reported_bound() {
         crate::shader_replace::open().unwrap();
         let (hash, stage) = ("34fb51b8a0312e82", "compute");
         let mut shader = steady_translation(&policies());
-        let candidate = native::candidate(hash, stage).expect("the embedded steady resolve is on by default");
-        assert!(admit_replacement(hash, stage, &mut shader, Some(candidate)));
+        assert!(admit_replacement(hash, stage, &mut shader, Some(&native::STEADY)));
         assert_eq!(shader.dxil, native::STEADY.dxil);
         assert!(native::is_bound(hash, stage));
         assert_eq!(

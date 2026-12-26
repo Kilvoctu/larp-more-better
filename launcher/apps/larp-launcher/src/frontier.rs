@@ -870,7 +870,6 @@ pub enum GuardrailSeverity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuardrailFixAction {
     Pipeline(larp_settings_core::pipeline::FixPatch),
-    SetMovies(String),
     SetShaderReplace(String),
     DisableTreeTessellation,
     DisableRtGiUltra,
@@ -895,9 +894,6 @@ pub struct Guardrail {
 pub fn apply_guardrail_fix(cfg: &mut LmbConfig, action: &GuardrailFixAction) {
     match action {
         GuardrailFixAction::Pipeline(patch) => pipeline::apply_pipeline_fix(cfg, *patch),
-        GuardrailFixAction::SetMovies(v) => {
-            cfg.graphics.movies = v.clone();
-        }
         GuardrailFixAction::SetShaderReplace(v) => {
             cfg.graphics.shader_replace = v.clone();
         }
@@ -968,20 +964,6 @@ pub fn guardrails_for_pipeline(
             fixes: vec![GuardrailFix {
                 label: "Turn off Ultra RT GI".into(),
                 action: GuardrailFixAction::DisableRtGiUltra,
-            }],
-        });
-    }
-
-    // movies = off warning (breaks in-game TVs)
-    if cfg.graphics.movies == "off" {
-        out.push(Guardrail {
-            id: "movies.off".into(),
-            severity: GuardrailSeverity::Warning,
-            title: "Movies = Off breaks in-game TVs".into(),
-            detail: "Turning off all movies causes black or silent in-game television screens. Use 'intro' to skip only startup logos.".into(),
-            fixes: vec![GuardrailFix {
-                label: "Set Movies to Skip Intro Only".into(),
-                action: GuardrailFixAction::SetMovies("intro".into()),
             }],
         });
     }

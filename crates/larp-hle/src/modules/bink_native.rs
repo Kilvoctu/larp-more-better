@@ -117,6 +117,17 @@ const QUEUED_SECONDS: usize = 2;
 const MAX_QUEUED_SECONDS: usize = 8;
 const MIX_PERIOD: Duration = Duration::from_millis(5);
 
+// The title copies HBINK+0x60 into the first four constant vectors of its
+// video draw. The shader computes Cr * c0 + Cb * c1 + c2 + Y * c3 from R8
+// planes. Use full-range BT.709 for the title's SDR video, centered at 128.
+const VIDEO_COLOR: [[f32; 4]; 4] = {
+    let cr = [1.5748, -0.468_124, 0.0, 0.0];
+    let cb = [0.0, -0.187_324, 1.8556, 0.0];
+    let center = -128.0 / 255.0;
+    let bias = [center * cr[0], center * (cr[1] + cb[1]), center * cb[2], 0.0];
+    [cr, cb, bias, [1.0, 1.0, 1.0, 0.0]]
+};
+
 #[repr(C)]
 #[allow(dead_code)]
 struct Header {
@@ -131,13 +142,16 @@ struct Header {
     open_flags: AtomicU32,
     reserved_24: [u32; 5],
     num_tracks: AtomicU32,
-    reserved_3c: [u32; 56],
+    reserved_3c: [u32; 9],
+    video_color: [[f32; 4]; 4],
+    reserved_a0: [u32; 31],
     paused: AtomicU32,
     reserved_120: [AtomicU32; 440],
 }
 const _: () = assert!(std::mem::offset_of!(Header, last_frame_num) == 0x10);
 const _: () = assert!(std::mem::offset_of!(Header, open_flags) == 0x20);
 const _: () = assert!(std::mem::offset_of!(Header, num_tracks) == 0x38);
+const _: () = assert!(std::mem::offset_of!(Header, video_color) == 0x60);
 const _: () = assert!(std::mem::offset_of!(Header, paused) == 0x11c);
 const _: () = assert!(std::mem::size_of::<Header>() == 0x800);
 const _: () = assert!(TITLE_SOUND_MARK + 4 <= std::mem::size_of::<Header>());
@@ -1147,7 +1161,8 @@ unsafe extern "system" fn BinkOpenWithOptions(
         decoded = !degraded,
         "native Bink movie"
     );
-    let header: Box<Header> = Box::new(unsafe { std::mem::zeroed() });
+    let mut header: Box<Header> = Box::new(unsafe { std::mem::zeroed() });
+    header.video_color = VIDEO_COLOR;
     header.width.store(container.width, Relaxed);
     header.height.store(container.height, Relaxed);
     header.frames.store(container.frames(), Relaxed);
@@ -1918,6 +1933,17 @@ mod tests {
         let head: [u32; 9] = std::array::from_fn(|at| field(handle, at * 4));
         assert_eq!(head, [32, 32, 7, 1, NOT_DECODED, 30, 1, 0, OPEN_FLAGS]);
         assert_eq!((field(handle, 0x38), field(handle, 0x11c)), (1, 0));
+        // Read the published handle just as the title does, including the plane order.
+        let rgb = |y: u8, cr: u8, cb: u8| {
+            std::array::from_fn::<_, 3, _>(|i| {
+                let c = |row: usize| f32::from_bits(field(handle, 0x60 + 16 * row + 4 * i));
+                (c(0) * cr as f32 + c(1) * cb as f32 + c(2) * 255.0 + c(3) * y as f32).round() as u8
+            })
+        };
+        assert_eq!(rgb(0, 128, 128), [0; 3]);
+        assert_eq!(rgb(255, 128, 128), [255; 3]);
+        assert_eq!(rgb(128, 192, 128), [229, 98, 128]);
+        assert_eq!(rgb(128, 128, 192), [128, 116, 247]);
 
         let screen = Screen::register(handle);
         assert!(screen.planes.iter().all(|plane| plane[0] != UNTOUCHED), "new planes are blanked");

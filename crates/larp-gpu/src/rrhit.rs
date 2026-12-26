@@ -48,16 +48,16 @@ static REFLECTION_CUT: OnceLock<AtomicBool> = OnceLock::new();
 
 fn reflection_cut_switch() -> &'static AtomicBool {
     REFLECTION_CUT.get_or_init(|| {
-        let on = on_unless_disabled(std::env::var("LARP_RR_REFLECTION_CUT").ok().as_deref());
+        let on = reflection_cut_from_env(std::env::var("LARP_RR_REFLECTION_CUT").ok().as_deref(), false);
         AtomicBool::new(on)
     })
 }
 
-fn on_unless_disabled(value: Option<&str>) -> bool {
-    value.is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+fn reflection_cut_from_env(value: Option<&str>, default: bool) -> bool {
+    value.map_or(default, |v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
-/// Returns whether Ray Reconstruction takes the raw reflections instead of the title's denoised ones (`LARP_RR_REFLECTION_CUT`, default `true`).
+/// Returns whether Ray Reconstruction takes the raw reflections instead of the title's denoised ones (`LARP_RR_REFLECTION_CUT`, default `false`).
 pub fn reflection_cut_enabled() -> bool {
     reflection_cut_switch().load(Relaxed)
 }
@@ -84,7 +84,7 @@ static PANE_TOGGLES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 fn pane_switches() -> &'static [AtomicBool; 2] {
     PANE_SWITCHES.get_or_init(|| {
         ["LARP_RR_GLASS_CUT", "LARP_RR_WATER_CUT"].map(|key| {
-            AtomicBool::new(on_unless_disabled(std::env::var(key).ok().as_deref()))
+            AtomicBool::new(reflection_cut_from_env(std::env::var(key).ok().as_deref(), true))
         })
     })
 }
@@ -1132,6 +1132,13 @@ pub(crate) fn clear_camera() {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn opaque_reflection_cut_can_be_enabled_explicitly() {
+        for value in ["1", "on", "true"] {
+            assert!(super::reflection_cut_from_env(Some(value), false));
+        }
+    }
+
     use super::*;
     use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
     #[test]

@@ -378,7 +378,7 @@ $spec = [ordered]@{
     frame_pacing    = @('cap', '^(smooth|static|cap)$', 'cap, smooth or static')
     pacing_fps      = @('auto', '^(auto|[1-9][0-9]{1,2}(\.[0-9]+)?)$', 'auto or a number of frames a second')
     aim_vignette    = @('on', '^(on|off)$', 'on or off')
-    movies          = @('off', '^(off|intro|once|all)$', 'off, intro, once or all')
+    movies          = @('intro', '^(off|intro|once|all)$', 'off, intro, once or all')
     lens_flare      = @('on', '^(on|off)$', 'on or off')
     letterbox       = @('auto', '^(auto|on|off)$', 'auto, on or off')
     vignette        = @('on', '^(on|off)$', 'on or off')
@@ -1378,7 +1378,7 @@ $env:LARP_LOD_SCALE_DEFAULT = $opt['view_distance']
 switch ($opt['movies']) {
     'intro' { $env:LARP_SKIP_INTRO = '1' }
     'once' { $env:LARP_SKIP_BINK = '1' }
-    'all' { $env:LARP_SKIP_BINK = 'all' }
+    'off' { $env:LARP_SKIP_INTRO = '1' }
 }
 if ($opt['decoders'] -eq 'old') { $env:LARP_INFLATE = 'zlib' }
 # bandaid: NVAPI's CPU-visible card memory where D3D12 has no GPU upload heaps (RTX 20, Windows 10).

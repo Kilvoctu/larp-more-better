@@ -402,6 +402,8 @@ pub(crate) fn canonical_value(def: &SettingDef, value: &LmbValue) -> Option<LmbV
         }
         ("graphics", "upscaler_mode", "ultra quality") => "ultra-quality",
         ("graphics", "rr_mode" | "dlss_preset", "auto" | "0") => "default",
+        ("graphics", "movies", "intro") => "off",
+        ("graphics", "movies", "on") => "all",
         ("graphics", "sharpening", "off") => "0",
         ("graphics", "fg_camera", "synced" | "gpu" | "auto" | "default") => "real",
         ("graphics", "ui_half", "half" | "on" | "1") => "default",

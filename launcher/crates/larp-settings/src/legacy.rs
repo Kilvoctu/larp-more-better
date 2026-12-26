@@ -229,12 +229,26 @@ pub fn load_for(release: &str) -> Result<Legacy> {
         ensure!(slot == token);
         *slot = pin.into();
     }
+    // Keep the signed v0.6 fixture intact. Startup choices must never disable in-game video.
+    let mut plan: Plan = read!("launch-plan.json");
+    for row in plan.mapping.iter_mut().filter(|row| row.key == "movies") {
+        match row.env.as_str() {
+            "LARP_SKIP_INTRO" => {
+                row.values.insert("off".into(), "1".into());
+            }
+            "LARP_SKIP_BINK" => {
+                // Retain the legacy "once" startup-only mode.
+                row.values.remove("all");
+            }
+            _ => {}
+        }
+    }
     let legacy = Legacy {
         quality,
         index,
         catalog,
         rules: read!("conflicts.json"),
-        plan: read!("launch-plan.json"),
+        plan,
         preset: read!("preset.json"),
     };
     let c = &legacy.catalog;

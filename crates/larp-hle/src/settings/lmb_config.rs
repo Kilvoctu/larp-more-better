@@ -2339,8 +2339,8 @@ pub fn build_startup_plan(doc: &LmbDocument, bench: bool) -> LmbStartupPlan {
     }
     if let Some(movies) = doc.get_str("graphics", "movies") {
         match movies.trim().to_ascii_lowercase().as_str() {
-            "intro" => push("LARP_SKIP_INTRO", "1".to_owned()),
-            "off" => push("LARP_SKIP_BINK", "all".to_owned()),
+            // Startup movie preferences never suppress in-game video.
+            "intro" | "off" => push("LARP_SKIP_INTRO", "1".to_owned()),
             "once" => push("LARP_SKIP_BINK", "1".to_owned()),
             _ => {}
         }
@@ -4074,6 +4074,19 @@ frame_rate = 90
             let startup = planned(&format!("[graphics]\nshader_replace = \"{value}\"\n"), false);
             assert_eq!(menu_var(&startup, "LARP_SHADER_REPLACE").as_deref(), expected, "{value}");
         }
+    }
+
+    #[test]
+    fn startup_movies_off_skips_only_the_intro() {
+        let text = "[graphics]\nmovies = \"off\"\n";
+        for bench in [false, true] {
+            let startup = planned(text, bench);
+            assert_eq!(menu_var(&startup, "LARP_SKIP_INTRO").as_deref(), Some("1"));
+            assert_eq!(menu_var(&startup, "LARP_SKIP_BINK"), None);
+        }
+        let explicit = format!("{text}[overrides]\nLARP_SKIP_BINK = \"all\"\n");
+        let resolved = build_startup_plan(&LmbDocument::from_file_text(&explicit), false).resolve(|_| false);
+        assert!(resolved.contains(&StartupEnv::Override("LARP_SKIP_BINK".into(), "all".into())));
     }
 
     #[test]

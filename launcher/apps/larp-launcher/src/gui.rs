@@ -1660,7 +1660,6 @@ impl AppState {
         match key {
             "fg_backend" => &["fg"],
             "latency_mode" => &["latency_mode", "frame_warp"],
-            "movies" => &["movies.off"],
             "shader_replace" => &["shader_replace.missing"],
             "tree_tessellation" => &["graphics.tree_tessellation"],
             "rt_gi_ultra" => &["rt_gi_ultra"],

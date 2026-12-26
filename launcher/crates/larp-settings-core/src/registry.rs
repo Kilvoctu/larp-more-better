@@ -315,7 +315,7 @@ registry! {
     PreLaunch / Standard / LauncherOnly {
         Console, "meta", "console", "Console base profile", Restart, Quality, choices!("series-x", "series-s"), "series-x", Backend::LauncherOnly;
         Monitor, "display", "monitor", "Monitor", Restart, UserPersonal, Kind::Text, "primary", Backend::LauncherOnly;
-        Movies, "graphics", "movies", "Startup movies", Live, UserPersonal, choices!("intro", "all", "off"), "intro", Backend::LauncherOnly;
+        Movies, "graphics", "movies", "Startup movies", Restart, UserPersonal, choices!("off", "all"), "off", Backend::LauncherOnly;
         LowMemory, "graphics", "low_memory", "Memory mode", Restart, Quality, choices!("auto", "on", "off"), "auto", Backend::LauncherOnly;
         PrewarmTier, "graphics", "prewarm_tier", "Shader prewarm", Live, UserPersonal, choices!("full", "smart", "essential", "fast", "off"), "smart", Backend::LauncherOnly;
         CompileSpeed, "graphics", "compile_speed", "Compile threads", Live, UserPersonal, choices!("auto", "max", "high", "low"), "auto", Backend::LauncherOnly;

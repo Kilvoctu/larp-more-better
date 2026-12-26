@@ -137,7 +137,7 @@ fn common_help(source: SearchHit) -> Option<&'static str> {
             "Show the frame rate and performance details during play, or hide them for a clear view."
         }
         Monitor => "Choose the screen where the game opens.",
-        Movies => "Choose whether to show the opening movies at startup.",
+        Movies => "Off skips the intro on the next launch. In-game videos still play.",
         PrewarmTier => {
             "Prepare shaders before play to reduce stutter, or use Smart to focus on shaders you use most."
         }
@@ -374,6 +374,7 @@ impl Row {
         }
         match raw {
             "vanilla" | "game" if self.key == "hdr_tonemap" => "Vanilla (Game)".into(),
+            "all" if self.key == "movies" => "On".into(),
             "smart" if self.key == "prewarm_tier" => "Smart (Recommended)".into(),
             "real" if self.key == "fg_camera" => "Real (Default)".into(),
             "modern" if self.key == "overlay_style" => "Modern (v0.8)".into(),

@@ -283,7 +283,7 @@ impl Default for GraphicsConfig {
             vignette: true,
             heatwave: true,
             view_distance: "1.00".into(),
-            movies: "intro".into(),
+            movies: "off".into(),
             tree_tessellation_enabled: false,
             hair_tile_shadows: true,
             rr_rt_blend: RR_RT_BLEND_RETIRED.into(),
@@ -2436,7 +2436,7 @@ mod tests {
         let text = cfg.serialize();
         assert!(text.contains(r"game_dir = 'D:\Games\Title\Content'"));
         assert!(text.contains(r"cache_dir = 'E:\Cache\v07'"));
-        assert!(text.contains("movies = \"intro\""));
+        assert!(text.contains("movies = \"off\""));
 
         let parsed = LmbConfig::parse(&text).unwrap();
         assert_eq!(parsed, cfg);

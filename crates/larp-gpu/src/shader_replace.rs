@@ -364,7 +364,7 @@ pub fn open() -> Result<(), String> {
             } else if inserted {
                 tracing::info!(
                     hash = gi_steady::HASH,
-                    "shader replacements: embedded steady temporal GI loaded, logged again when it binds (LARP_GI_STEADY=0 disables)"
+                    "shader replacements: embedded steady temporal GI loaded, logged again when it binds (LARP_GI_STEADY=1)"
                 );
             }
             Ok(files)
@@ -383,12 +383,6 @@ mod gi_steady {
     //! history floor, runs a 6x6 neighbour search when all 4 taps fail the normal
     //! test (reducing pulsing on lit foliage), and averages newly disoccluded
     //! pixels (`<= 3` frames of history) across a 5x5 same-class neighbourhood.
-    //!
-    //! Enabled by default (`LARP_GI_STEADY=0` / `off` / `false` / `no` / `none`
-    //! disables, or `LARP_SHADER_REPLACE_SKIP=34fb51b8a0312e82`). When replacement
-    //! is off, only `LARP_GI_STEADY=1` enables the embedded build. An explicit
-    //! `34fb51b8a0312e82.compute.dxil` in a `LARP_SHADER_REPLACE` folder takes
-    //! precedence over this embedded build.
 
     pub(crate) const HASH: &str = "34fb51b8a0312e82";
     pub(crate) const STAGE: &str = "compute";
@@ -397,14 +391,10 @@ mod gi_steady {
     pub(crate) const DXIL_2M: &[u8] = include_bytes!("shaders/steady.2m.dxil");
 
     fn enabled_value(value: Option<&str>, replacements_off: bool) -> bool {
-        if replacements_off {
-            return value.is_some_and(|v| v.trim() == "1");
-        }
-        !value.is_some_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "0" | "off" | "false" | "no" | "none"
-            )
+        value.is_some_and(|v| match v.trim().to_ascii_lowercase().as_str() {
+            "1" => true,
+            "on" | "true" | "yes" => !replacements_off,
+            _ => false,
         })
     }
 
@@ -418,14 +408,13 @@ mod gi_steady {
         use super::*;
 
         #[test]
-        fn enabled_defaults_on_and_honors_off_values() {
-            assert!(enabled_value(None, false));
-            assert!(enabled_value(Some(""), false));
-            assert!(enabled_value(Some("1"), false));
-            assert!(enabled_value(Some("on"), false));
-            assert!(enabled_value(Some("true"), false));
-            for off in ["0", " 0 ", "off", "OFF", "false", "no", "none"] {
+        fn enabled_defaults_off_and_honors_on_values() {
+            assert!(!enabled_value(None, false));
+            for off in ["", "0", " 0 ", "off", "OFF", "false", "no", "none", "2", "steady"] {
                 assert!(!enabled_value(Some(off), false), "{off:?}");
+            }
+            for on in ["1", " 1 ", "on", "ON", "true", "yes"] {
+                assert!(enabled_value(Some(on), false), "{on:?}");
             }
         }
 

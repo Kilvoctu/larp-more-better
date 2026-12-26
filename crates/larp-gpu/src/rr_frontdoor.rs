@@ -3738,7 +3738,27 @@ mod tests {
 
     #[test]
     fn guides_decode_without_a_hit_distance_while_the_title_denoises_its_reflections() {
+        crate::cardmem::isolated_gpu_test_env(
+            concat!(module_path!(), "::guides_decode_without_a_hit_distance_while_the_title_denoises_its_reflections"),
+            None,
+            &[("LARP_RR_REFLECTION_CUT", None)],
+            || guide_decode_for_opaque_cut(false),
+        );
+    }
+
+    #[test]
+    fn guides_capture_requested_hit_distance_with_the_opaque_cut_enabled() {
+        crate::cardmem::isolated_gpu_test_env(
+            concat!(module_path!(), "::guides_capture_requested_hit_distance_with_the_opaque_cut_enabled"),
+            None,
+            &[("LARP_RR_REFLECTION_CUT", Some("1"))],
+            || guide_decode_for_opaque_cut(true),
+        );
+    }
+
+    fn guide_decode_for_opaque_cut(opaque_cut: bool) {
         use windows::core::Interface;
+        assert_eq!(crate::rrhit::reflection_cut_enabled(), opaque_cut);
         let host = crate::host::host().unwrap();
         prepare();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -3768,7 +3788,7 @@ mod tests {
                 reset_or_carried: false,
             };
             let (_, hit, _) = decode(&list, request, guides.each_ref().map(|guide| guide.0.as_raw() as usize)).unwrap();
-            assert_eq!(hit, reflection_rays);
+            assert_eq!(hit, reflection_rays && opaque_cut);
         }
         list.close();
         host.execute(&[&list]);

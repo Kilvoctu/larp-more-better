@@ -1603,6 +1603,8 @@ fn normalize_registry_value(def: &SettingDef, raw: &str) -> String {
             "auto" => "default".to_owned(),
             other => other.to_owned(),
         },
+        CoreId::Movies if t.eq_ignore_ascii_case("intro") => "off".to_owned(),
+        CoreId::Movies if t.eq_ignore_ascii_case("on") => "all".to_owned(),
         CoreId::HdrTonemap if t.eq_ignore_ascii_case("game") => "vanilla".to_owned(),
         CoreId::PerfOverlay => match t.to_ascii_lowercase().as_str() {
             "compact" | "small" => "mini".to_owned(),
@@ -3253,7 +3255,7 @@ fn apply_live_or_reset_setting(
                 Err(err) => SettingResult::bad(key, raw, err),
             }
         }
-        CoreId::Movies | CoreId::CheckUpdates | CoreId::UpdateChannel => {
+        CoreId::CheckUpdates | CoreId::UpdateChannel => {
             if persist
                 && let Some(val) = typed_registry_value(def, norm)
                 && let Err(err) = persist_canonical_entry(Some(s), def.section, def.key, Some(val))
@@ -3544,9 +3546,9 @@ bad_line_without_equals
         let reset_count = REGISTRY.iter().filter(|d| d.when == CoreWhen::FrameReset).count();
         let restart_count = REGISTRY.iter().filter(|d| d.when == CoreWhen::Restart).count();
         assert_eq!(REGISTRY.len(), 112);
-        assert_eq!(live_count, 68);
+        assert_eq!(live_count, 67);
         assert_eq!(reset_count, 20);
-        assert_eq!(restart_count, 24);
+        assert_eq!(restart_count, 25);
 
         for def in REGISTRY {
             let full = format!("{}.{}", def.section, def.key);
@@ -4912,6 +4914,7 @@ bad_line_without_equals
     fn the_pane_cuts_start_on_and_are_acknowledged_once_they_are_seen_running() {
         in_a_boot_of_its_own(|| {
             const KEYS: [&str; 2] = ["diag.rr_glass_cut", "diag.rr_water_cut"];
+            assert!(!rrhit::reflection_cut_enabled());
             assert!(rrhit::glass_cut_enabled() && rrhit::water_cut_enabled());
             let mut boot = Boot::new("pane-cuts-from-boot");
             let title = crate::rtultra::testing::ReflectionTitle::booted(None);
@@ -5030,10 +5033,12 @@ bad_line_without_equals
         assert_eq!((res[4].key.as_str(), res[4].status), ("graphics.rt_gi_ultra", ApplyStatus::Reset));
         assert_eq!(std::fs::read_to_string(&lmb).unwrap(), seed, "@persist = false must not mutate lmb.toml");
 
-        let p1 = parse_batch("@persist = true\ngraphics.rt_gi_ultra = on\n");
+        let p1 = parse_batch("@persist = true\ngraphics.rt_gi_ultra = on\ngraphics.movies = off\n");
         let (r1, _) = apply_batch(&p1, Some(&mut s));
         assert_eq!(r1[0].status, ApplyStatus::Reset);
+        assert_eq!(r1[1].status, ApplyStatus::Start);
         let after_gi = larp_settings_core::toml::LmbDoc::parse(&std::fs::read_to_string(&lmb).unwrap());
+        assert_eq!(after_gi.get("graphics", "movies").and_then(LmbValue::as_str), Some("off"));
         assert_eq!(after_gi.get("graphics", "rt_gi_ultra"), Some(&LmbValue::Bool(true)));
 
         let p2 = parse_batch("@persist = true\npreset = ps5_pro\n");

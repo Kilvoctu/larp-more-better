@@ -108,7 +108,6 @@ static SOFT_CURVE: AtomicBool = AtomicBool::new(false);
 enum AutoCurve {
     Nvidia,
     Nyquist,
-    Rr,
     Sr,
     Other,
 }
@@ -118,7 +117,7 @@ impl AutoCurve {
         match (nvidia_asked, nyquist_asked, rr_selected, soft_asked) {
             (true, _, _, _) => Self::Nvidia,
             (false, true, _, _) => Self::Nyquist,
-            (false, false, true, _) => Self::Rr,
+            (false, false, true, _) => Self::Nvidia,
             (false, false, false, true) => Self::Sr,
             (false, false, false, false) => Self::Nvidia,
         }
@@ -127,7 +126,7 @@ impl AutoCurve {
     fn name(self) -> &'static str {
         match self {
             Self::Nvidia => "nvidia",
-            Self::Nyquist | Self::Rr => "nyquist",
+            Self::Nyquist => "nyquist",
             Self::Sr | Self::Other => "nvidia-soft",
         }
     }
@@ -250,7 +249,7 @@ fn mip_bias(curve: AutoCurve, offset: Option<f32>, render_w: i32, output_w: i32)
     let nyquist = log2.max(AUTO_BIAS_FLOOR);
     let nvidia = log2 - ramp * (1.0 - DLSS_MIP_BIAS_EPSILON);
     match curve {
-        AutoCurve::Nyquist | AutoCurve::Rr => nyquist,
+        AutoCurve::Nyquist => nyquist,
         AutoCurve::Nvidia => nvidia.max(SHARPEST_BIAS),
         AutoCurve::Other => (nvidia + sr_softening(scale)).max(SHARPEST_BIAS),
         AutoCurve::Sr if scale >= 0.75 => nyquist,
@@ -629,9 +628,10 @@ mod tests {
     }
 
     #[test]
-    fn the_default_auto_curve_outside_rr_follows_the_nvidia_dlss_guide() {
+    fn the_default_auto_curve_follows_the_nvidia_dlss_guide_with_and_without_rr() {
         for env in [None, Some(""), Some("  "), Some("auto"), Some(" AUTO "), Some("nv"), Some("nvidia"), Some("Nvidia\r\n")] {
             assert_eq!(startup_curve(env, false), AutoCurve::Nvidia, "{env:?}");
+            assert_eq!(startup_curve(env, true), AutoCurve::Nvidia, "{env:?}");
             assert_eq!(parse_fixed_offset(env), None, "{env:?}");
             assert_eq!(sampler_bias(env, None, DLAA), 0.0, "{env:?}");
             assert_bias(sampler_bias(env, None, 0.6667), -1.535, "Quality 0.6667x");
@@ -650,7 +650,7 @@ mod tests {
     fn the_soft_curve_is_opt_in_and_eases_the_nvidia_guide() {
         for env in [Some(SOFT), Some(" NVIDIA-SOFT "), Some("Nvidia-Soft\r\n")] {
             assert_eq!(startup_curve(env, false), AutoCurve::Sr, "{env:?}");
-            assert_eq!(startup_curve(env, true), AutoCurve::Rr, "{env:?}");
+            assert_eq!(startup_curve(env, true), AutoCurve::Nvidia, "{env:?}");
             assert_eq!(parse_fixed_offset(env), None, "{env:?}");
             assert_eq!(sampler_bias(env, None, DLAA), 0.0, "{env:?}");
             for (render, want) in [(3840, 0.0), (2560, -1.150), (2227, -1.304), (1920, -1.475), (1280, -1.7675)] {
@@ -661,10 +661,10 @@ mod tests {
     }
 
     #[test]
-    fn the_soft_curve_matches_rr_at_high_scale_without_overriding_manual_sharpness() {
+    fn the_soft_curve_matches_nyquist_at_high_scale_without_overriding_manual_sharpness() {
         let bias = |setting| mip_bias_for_env(setting, false, 2960, 3840);
         assert_bias(bias(Some(SOFT)), -0.3755, "soft SR");
-        assert_bias(bias(Some(SOFT)), mip_bias_for_env(None, true, 2960, 3840), "RR off");
+        assert_bias(bias(Some(SOFT)), mip_bias_for_env(Some("nyquist"), true, 2960, 3840), "Nyquist");
         assert!(bias(Some("0.5")) < bias(Some(SOFT)));
         assert!(bias(Some("1.5")) > bias(Some(SOFT)));
         assert!(mip_bias(AutoCurve::Other, None, 2960, 3840) < -1.0);
@@ -730,8 +730,8 @@ mod tests {
 
         let (sr, sr_bias, sr_performance) =
             if mode == "nvidia-soft" { (AutoCurve::Sr, -1.150, -1.475) } else { (AutoCurve::Nvidia, -1.535, -1.95) };
-        let rr_bias = -0.585;
-        check(AutoCurve::Rr, rr_bias);
+        let rr_bias = -1.535;
+        check(AutoCurve::Nvidia, rr_bias);
         dlss::ask_upscaler(Some(dlss::DLSS));
         assert!(dlss::rr_requested());
         check(sr, sr_bias);
@@ -740,12 +740,12 @@ mod tests {
         assert_bias(upscaler_mip_bias(1920, 3840), -1.95, "explicit Performance");
         super::set_nvidia_curve(false);
         dlss::ask_upscaler(Some(dlss::DLSS_RR));
-        check(AutoCurve::Rr, rr_bias);
+        check(AutoCurve::Nvidia, rr_bias);
 
         super::set_nvidia_curve(true);
         check(AutoCurve::Nvidia, -1.535);
         super::set_nvidia_curve(false);
-        check(AutoCurve::Rr, rr_bias);
+        check(AutoCurve::Nvidia, rr_bias);
 
         super::set_upscaler_bias(0.5);
         for upscaler in [dlss::DLSS, dlss::DLSS_RR] {
@@ -817,16 +817,17 @@ mod tests {
     fn the_nvidia_curve_stays_below_nyquist_and_both_fall_with_render_scale() {
         let mut prev = [0.0, 0.0];
         for w in (100..=1000).rev() {
-            let sr = mip_bias_for_env(Some("nvidia"), false, w, 1000);
-            let rr = mip_bias_for_env(None, true, w, 1000);
-            assert!(sr <= rr && sr >= -3.0 && rr >= super::AUTO_BIAS_FLOOR);
-            assert!(sr <= prev[0] && rr <= prev[1], "width={w}");
+            let guide = mip_bias_for_env(Some("nvidia"), false, w, 1000);
+            let nyquist = mip_bias_for_env(Some("nyquist"), true, w, 1000);
+            assert_eq!(mip_bias_for_env(None, true, w, 1000), guide, "width={w}");
+            assert!(guide <= nyquist && guide >= -3.0 && nyquist >= super::AUTO_BIAS_FLOOR);
+            assert!(guide <= prev[0] && nyquist <= prev[1], "width={w}");
             if w <= 850 {
                 let log = (w as f32 / 1000.0).log2();
-                assert_bias(sr, (log - 0.95).max(-3.0), "guide");
-                assert_bias(rr, log.max(super::AUTO_BIAS_FLOOR), "nyquist");
+                assert_bias(guide, (log - 0.95).max(-3.0), "guide");
+                assert_bias(nyquist, log.max(super::AUTO_BIAS_FLOOR), "nyquist");
             }
-            prev = [sr, rr];
+            prev = [guide, nyquist];
         }
     }
 

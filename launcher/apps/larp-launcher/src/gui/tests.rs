@@ -327,6 +327,21 @@ fn same_cache_epoch_or_shader_hash_keeps_the_cache_and_says_so_once() -> Result<
 }
 
 #[test]
+fn startup_movies_choices_keep_the_legacy_intro_default() {
+    let mut cfg = LmbConfig::default();
+    let row = ROWS[key("movies")];
+    assert_eq!(row.get(&cfg), "off");
+    let old = LmbConfig::parse("[graphics]\nmovies = \"intro\"\n").unwrap();
+    assert_eq!(row.get(&old), "off");
+    assert_eq!(row.choices(), [("off".into(), "Off".into()), ("all".into(), "On".into())]);
+    for value in ["all", "off"] {
+        row.set(&mut cfg, value);
+        assert_eq!(row.get(&cfg), value);
+        assert_eq!(cfg.graphics.movies, value);
+    }
+}
+
+#[test]
 fn memory_and_prewarm_rows_persist_all_engine_choices() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut app = app(d.path())?;

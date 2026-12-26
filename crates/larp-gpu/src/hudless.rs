@@ -147,8 +147,8 @@ static UI_PRESENTED: Mutex<Option<PremultipliedUi>> = Mutex::new(None);
 static UI_NEXT: AtomicUsize = AtomicUsize::new(0);
 const UI_TEXTURE_COUNT: usize = 3;
 
-fn is_premultiplied_ui(hdr: bool, planes: usize, plane: [u32; 2], picture: [u32; 2], viewed: DXGI_FORMAT) -> bool {
-    !hdr && planes == 1 && plane == picture && matches!(viewed, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM)
+fn is_premultiplied_ui(hdr: bool, planes: usize, viewed: DXGI_FORMAT) -> bool {
+    !hdr && planes == 1 && matches!(viewed, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM)
 }
 
 pub(crate) const COPY_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_COMMON;
@@ -158,7 +158,7 @@ fn written_at_rest(texture: &ID3D12Resource) -> [crate::barriers::Texture; 2] {
     around(texture, WHOLE, LAYOUT_COMMON, ACCESS_COPY_DEST)
 }
 
-fn ui_texture(desc: D3D12_RESOURCE_DESC, viewed: DXGI_FORMAT) -> Option<Arc<ID3D12Resource>> {
+fn ui_texture(desc: D3D12_RESOURCE_DESC, viewed: DXGI_FORMAT, size: [u32; 2]) -> Option<Arc<ID3D12Resource>> {
     let plain = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
         && desc.DepthOrArraySize == 1
         && desc.MipLevels == 1
@@ -166,12 +166,12 @@ fn ui_texture(desc: D3D12_RESOURCE_DESC, viewed: DXGI_FORMAT) -> Option<Arc<ID3D
     if !plain {
         return None;
     }
-    let size = [desc.Width as u32, desc.Height];
     let mut slot = lock(&UI_TEXTURES);
     if slot.as_ref().is_none_or(|t| t.size != size || t.format != viewed.0) {
         let mut ours = desc;
+        (ours.Width, ours.Height) = (u64::from(size[0]), size[1]);
         ours.Format = viewed;
-        ours.Flags = D3D12_RESOURCE_FLAG_NONE;
+        ours.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         ours.Alignment = 0;
         let textures = (0..UI_TEXTURE_COUNT)
             .map(|_| crate::dlssfg::texture(&ours, COPY_REST).map(Arc::new))
@@ -210,21 +210,48 @@ fn copied_ui(
     picture: [u32; 2],
 ) -> Option<PremultipliedUi> {
     let (plane, viewed, ..) = over.first()?;
-    let desc = *plane.desc();
-    let size = [desc.Width as u32, desc.Height];
-    if !is_premultiplied_ui(crate::hdr::hdr_active(), over.len(), size, picture, *viewed) {
+    if !is_premultiplied_ui(crate::hdr::hdr_active(), over.len(), *viewed) {
         return None;
     }
-    let texture = ui_texture(desc, *viewed)?;
+    let desc = *plane.desc();
+    let texture = ui_texture(desc, *viewed, picture)?;
+    list.hold(Box::new(texture.clone()));
+    if [desc.Width as u32, desc.Height] == picture {
+        copy_plane(list, plane, &texture);
+    } else if !draw_plane_at_picture_size(list, plane, *viewed, &texture, picture) {
+        return None;
+    }
+    Some(PremultipliedUi { target: shown.as_raw() as usize, texture, size: picture, format: viewed.0 })
+}
+
+fn copy_plane(list: &HostList, plane: &crate::resource::HostTexture, into: &ID3D12Resource) {
     let (mut to, mut from) = crate::barriers::bracket_on_queue(plane, crate::barriers::ACCESS_COPY_SOURCE, list.is_compute());
-    let [written, rested] = written_at_rest(&texture);
+    let [written, rested] = written_at_rest(into);
     to.push(written);
     from.push(rested);
     crate::barriers::record_textures_q(list.list(), &to, list.is_compute());
-    unsafe { list.list().CopyResource(texture.as_ref(), &plane.texture) };
+    unsafe { list.list().CopyResource(into, &plane.texture) };
     crate::barriers::record_textures_q(list.list(), &from, list.is_compute());
-    list.hold(Box::new(texture.clone()));
-    Some(PremultipliedUi { target: shown.as_raw() as usize, texture, size, format: viewed.0 })
+}
+
+fn draw_plane_at_picture_size(
+    list: &HostList,
+    plane: &crate::resource::HostTexture,
+    viewed: DXGI_FORMAT,
+    into: &ID3D12Resource,
+    picture: [u32; 2],
+) -> bool {
+    debug_assert!(!list.is_compute(), "UI scaling records on the direct present list");
+    let Some(host) = crate::host::host() else { return false };
+    let turn = |from, to| unsafe { list.list().ResourceBarrier(&[crate::host::transition(into, from, to)]) };
+    let (readable, restored) = crate::barriers::bracket(plane, crate::barriers::ACCESS_SHADER_RESOURCE);
+    crate::barriers::record_textures(list.list(), &readable);
+    turn(COPY_REST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    unsafe { list.list().ClearRenderTargetView(host.rtv(0, Some(into), None), &[0.0; 4], None) };
+    let drawn = crate::planes::record(host, list.list(), into, picture, viewed, &plane.texture, viewed, true);
+    turn(D3D12_RESOURCE_STATE_RENDER_TARGET, COPY_REST);
+    crate::barriers::record_textures(list.list(), &restored);
+    drawn
 }
 
 #[inline]
@@ -1277,18 +1304,47 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_one_sdr_plane_of_the_picture_s_size_is_tagged_as_premultiplied_ui() {
+    fn only_one_sdr_plane_is_tagged_as_premultiplied_ui() {
+        use super::is_premultiplied_ui as tagged;
         use windows::Win32::Graphics::Dxgi::Common::*;
-        let picture = [2560, 1440];
-        let tagged = |hdr, planes, plane, viewed| super::is_premultiplied_ui(hdr, planes, plane, picture, viewed);
-        assert!(tagged(false, 1, picture, DXGI_FORMAT_R8G8B8A8_UNORM));
-        assert!(tagged(false, 1, picture, DXGI_FORMAT_B8G8R8A8_UNORM));
-        assert!(!tagged(true, 1, picture, DXGI_FORMAT_R8G8B8A8_UNORM));
-        assert!(!tagged(false, 0, picture, DXGI_FORMAT_R8G8B8A8_UNORM));
-        assert!(!tagged(false, 2, picture, DXGI_FORMAT_R8G8B8A8_UNORM));
-        assert!(!tagged(false, 1, [3840, 2160], DXGI_FORMAT_R8G8B8A8_UNORM));
-        assert!(!tagged(false, 1, picture, DXGI_FORMAT_R10G10B10A2_UNORM));
-        assert!(!tagged(false, 1, picture, DXGI_FORMAT_R16G16B16A16_FLOAT));
+        assert!(tagged(false, 1, DXGI_FORMAT_R8G8B8A8_UNORM));
+        assert!(tagged(false, 1, DXGI_FORMAT_B8G8R8A8_UNORM));
+        assert!(!tagged(true, 1, DXGI_FORMAT_R8G8B8A8_UNORM));
+        assert!(!tagged(false, 0, DXGI_FORMAT_R8G8B8A8_UNORM));
+        assert!(!tagged(false, 2, DXGI_FORMAT_R8G8B8A8_UNORM));
+        assert!(!tagged(false, 1, DXGI_FORMAT_R10G10B10A2_UNORM));
+        assert!(!tagged(false, 1, DXGI_FORMAT_R16G16B16A16_FLOAT));
+    }
+
+    #[test]
+    fn an_interface_plane_of_any_size_is_tagged_at_the_picture_s_size_with_its_own_pixels() {
+        const BLOCK: u32 = 2;
+        let host = crate::host::host().unwrap();
+        let texel = |x: u32, y: u32| -> [u8; 4] {
+            if (x + y) % 3 == 0 { [0; 4] } else { [(x * 4) as u8, (y * 5) as u8, (x + y) as u8, 200] }
+        };
+        for scale in [1, BLOCK] {
+            let list = host.new_list().unwrap();
+            let rest = windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON;
+            let size = PICTURE.map(|side| side * scale);
+            let format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            let interface =
+                filled(host, &list, format, size, D3D12_RESOURCE_FLAG_NONE, rest, |x, y| texel(x / scale, y / scale));
+            let shown = crate::test_images::texture(format, PICTURE, D3D12_RESOURCE_FLAG_NONE, rest);
+            let plane = crate::resource::HostTexture::new_for_test(interface, crate::barriers::LAYOUT_COMMON);
+            let over = [(&plane, format, size[0], size[1])];
+            let copied = super::copied_ui(&list, &shown, &over, PICTURE).expect("the interface plane is tagged");
+            assert_eq!(copied.size, PICTURE, "scale {scale}");
+            let image = read(host, &list, &copied.texture, COPY_REST);
+            list.close();
+            host.execute(&[&list]);
+            unsafe { host.device.GetDeviceRemovedReason() }.expect("device removed");
+            for (y, row) in image.texels::<4>().into_iter().enumerate() {
+                for (x, got) in row.into_iter().enumerate() {
+                    assert_eq!(got, texel(x as u32, y as u32), "scale {scale}, pixel {x},{y}");
+                }
+            }
+        }
     }
 
     #[test]

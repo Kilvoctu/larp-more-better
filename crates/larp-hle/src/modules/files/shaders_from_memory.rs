@@ -22,18 +22,22 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_SEQUENTIAL_SCAN, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    GENERIC_READ, GetFileSizeEx, GetFinalPathNameByHandleW, OPEN_EXISTING,
+    GetFileSizeEx, GetFinalPathNameByHandleW, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY, UnmapViewOfFile,
+    CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READONLY,
+    UnmapViewOfFile,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+const GENERIC_READ: u32 = 0x8000_0000;
 const MAX_PIECE: u32 = 1 << 20;
 const RELEASE_AFTER: Duration = Duration::from_secs(20);
-const SUFFIX_WITH_NUL: &[u16] = windows_sys::core::w!("\\shaders.rpf");
-const SUFFIX: &[u16] = &SUFFIX_WITH_NUL[..SUFFIX_WITH_NUL.len() - 1];
+const SUFFIX: &[u16] = &[
+    b'\\' as u16, b's' as u16, b'h' as u16, b'a' as u16, b'd' as u16, b'e' as u16,
+    b'r' as u16, b's' as u16, b'.' as u16, b'r' as u16, b'p' as u16, b'f' as u16,
+];
 
 struct Map {
     base: *const u8,
@@ -126,7 +130,7 @@ fn is_shaders(handle: usize) -> bool {
         && path[len as usize - SUFFIX.len()..len as usize]
             .iter()
             .zip(SUFFIX)
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            .all(|(&a, &b)| (a as u8).eq_ignore_ascii_case(&(b as u8)))
     {
         let mut s = state().write().unwrap_or_else(|e| e.into_inner());
         if s.attempted {
@@ -135,7 +139,7 @@ fn is_shaders(handle: usize) -> bool {
             return matched;
         }
         s.attempted = true;
-        let mut keep = 0;
+        let mut keep: HANDLE = ptr::null_mut();
         // SAFETY: duplicating a live handle in this process.
         let dup = unsafe {
             DuplicateHandle(
@@ -180,7 +184,7 @@ unsafe fn map_file(path: *const u16, keep: HANDLE) -> Option<Map> {
             ptr::null(),
             OPEN_EXISTING,
             FILE_FLAG_SEQUENTIAL_SCAN,
-            0,
+            ptr::null_mut(),
         )
     };
     if file == INVALID_HANDLE_VALUE {
@@ -190,18 +194,26 @@ unsafe fn map_file(path: *const u16, keep: HANDLE) -> Option<Map> {
     // SAFETY: `file` is a live handle.
     let ok = unsafe { GetFileSizeEx(file, &mut size) } != 0 && size > 0;
     // SAFETY: `file` is a live handle.
-    let mapping = if ok { unsafe { CreateFileMappingW(file, ptr::null(), PAGE_READONLY, 0, 0, ptr::null()) } } else { 0 };
+    let mapping = if ok {
+        unsafe { CreateFileMappingW(file, ptr::null(), PAGE_READONLY, 0, 0, ptr::null()) }
+    } else {
+        ptr::null_mut()
+    };
     // SAFETY: `mapping` is a live mapping when non-null.
-    let base = if mapping != 0 { unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) } } else { 0 };
+    let base = if !mapping.is_null() {
+        unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) }
+    } else {
+        MEMORY_MAPPED_VIEW_ADDRESS { Value: ptr::null_mut() }
+    };
     // SAFETY: closing handles we created.
     unsafe {
-        if mapping != 0 { CloseHandle(mapping) };
-        CloseHandle(file);
+        if !mapping.is_null() { let _ = CloseHandle(mapping); }
+        let _ = CloseHandle(file);
     }
-    if base.is_null() {
+    if base.Value.is_null() {
         return None;
     }
-    Some(Map { base: base.cast(), len: size as u64, keep })
+    Some(Map { base: base.Value.cast(), len: size as u64, keep })
 }
 
 fn spawn_prefetch() {
@@ -245,8 +257,8 @@ pub(super) fn let_go() {
     let Some(map) = s.map.take() else { return };
     // SAFETY: no reader holds the write guard, so no pointer into `map` is live.
     unsafe {
-        UnmapViewOfFile(map.base.cast_mut().cast());
-        CloseHandle(map.keep);
+        let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: map.base.cast_mut().cast() });
+        let _ = CloseHandle(map.keep);
     }
     tracing::info!(served = s.served, "faster startup: shaders.rpf memory copy released");
 }
@@ -262,18 +274,23 @@ pub(super) fn serve(
     overlapped: *mut c_void,
     copy: impl FnOnce(*const u8, usize),
 ) -> Option<i32> {
-    if len == 0 || len > MAX_PIECE || read.is_null() || overlapped.is_null() {
+    if len == 0 || len > MAX_PIECE || buffer.is_null() || read.is_null() || overlapped.is_null() {
         return None;
     }
     // SAFETY: `overlapped` is the caller's valid OVERLAPPED.
     let over = unsafe { &mut *(overlapped as *mut OVERLAPPED) };
-    if over.hEvent != 0 {
+    if !over.hEvent.is_null() {
         return None;
     }
     if !is_shaders(file as usize) {
         return None;
     }
-    let from = (u64::from(over.OffsetHigh) << 32) | u64::from(over.Offset);
+    // SAFETY: `hEvent == null` means this overlapped carries the file offset
+    // in its anonymous struct, as Windows specifies for synchronous reads.
+    let from = unsafe {
+        let off = over.Anonymous.Anonymous;
+        (u64::from(off.OffsetHigh) << 32) | u64::from(off.Offset)
+    };
     let s = state();
     {
         let guard = s.read().unwrap_or_else(|e| e.into_inner());
@@ -287,9 +304,10 @@ pub(super) fn serve(
     }
     let mut s = s.write().unwrap_or_else(|e| e.into_inner());
     s.served += 1;
-    *read = len;
+    // SAFETY: `read` was checked non-null above and is the caller's `LPDWORD`.
+    unsafe { *read = len };
     over.Internal = 0;
-    over.InternalHigh = usize::from(len);
+    over.InternalHigh = len as usize;
     Some(1)
 }
 
@@ -299,16 +317,16 @@ mod tests {
 
     #[test]
     fn suffix_matches_only_shaders_rpf() {
-        let yes = windows_sys::core::w!("C:\\Games\\GTA6\\shaders.rpf");
-        let no = windows_sys::core::w!("C:\\Games\\GTA6\\shaders_backup.rpf");
+        let yes: Vec<u16> = r"C:\Games\GTA6\shaders.rpf".encode_utf16().collect();
+        let no: Vec<u16> = r"C:\Games\GTA6\shaders_backup.rpf".encode_utf16().collect();
         let matches = |p: &[u16]| {
             p.len() >= SUFFIX.len()
                 && p[p.len() - SUFFIX.len()..]
                     .iter()
                     .zip(SUFFIX)
-                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                    .all(|(&a, &b)| (a as u8).eq_ignore_ascii_case(&(b as u8)))
         };
-        assert!(matches(&yes[..yes.len() - 1]));
-        assert!(!matches(&no[..no.len() - 1]));
+        assert!(matches(&yes));
+        assert!(!matches(&no));
     }
 }

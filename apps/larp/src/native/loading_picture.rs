@@ -56,7 +56,7 @@ extern "system" fn guarded_hand_over(rcx: usize, rdx: usize, r8: usize, r9: usiz
 /// Installs the detour at `0x4E310F0` if the expected prologue is present.
 pub(crate) fn install(base: usize) {
     // SAFETY: runs once after `v2.initialize` and before title code starts.
-    let found = unsafe { (base as *const [u8; HAND_OVER_DISPLACED.len()]).read_unaligned() };
+    let found = unsafe { ((base + HAND_OVER_RVA) as *const [u8; HAND_OVER_DISPLACED.len()]).read_unaligned() };
     if found != HAND_OVER_DISPLACED {
         tracing::warn!(
             "loading picture guard: unexpected prologue at {HAND_OVER_RVA:#x} ({found:02x?}), skipped"

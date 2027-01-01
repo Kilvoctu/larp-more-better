@@ -63,18 +63,23 @@ fn section<'a>(sections: &'a [SectionInfo], size: u32, name: &str, flags: u32) -
     Ok(s)
 }
 
-fn pages(at: usize, len: usize, code: bool) -> Result<usize> {
+// SPDX-License-Identifier: MIT (adapted from Zlizz3R/faster-startup,
+// Copyright (c) 2026 Zlizz3R, `memory-questions.h`): VirtualQuery returns one
+// uniform-protection region, so verify a whole region per call instead of one
+// call per 4 KiB page (24,384 pages on the retail `.text`, twice per start).
+fn check_regions(
+    at: usize,
+    len: usize,
+    code: bool,
+    mut query: impl FnMut(usize) -> Option<(usize, u32)>,
+) -> Result<usize> {
     ensure!(at != 0 && at.is_multiple_of(PAGE) && len != 0, "invalid page range");
     let end = at.checked_add(len).context("page range overflow")?;
+    let mut page = at;
     let mut count = 0;
-    for page in (at..end).step_by(PAGE) {
-        let mut m = MEMORY_BASIC_INFORMATION::default();
-        let n = size_of_val(&m);
-        ensure!(
-            unsafe { VirtualQuery(page as _, &mut m, n) } == n && m.State == MEM_COMMIT && m.RegionSize >= PAGE,
-            "unmapped page {page:#x}"
-        );
-        let p = m.Protect;
+    while page < end {
+        let (region, p) = query(page).with_context(|| format!("unmapped page {page:#x}"))?;
+        ensure!(region >= PAGE && region.is_multiple_of(PAGE), "unmapped page {page:#x}");
         if code {
             ensure!(
                 p & (PAGE_EXECUTE_READWRITE | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY) == 0,
@@ -87,9 +92,20 @@ fn pages(at: usize, len: usize, code: bool) -> Result<usize> {
                 ".nvbc must be writable, NX and unguarded"
             );
         }
-        count += 1;
+        let next = (page + region.min(end - page)).min(end);
+        count += (next - page).div_ceil(PAGE);
+        page = next;
     }
     Ok(count)
+}
+
+fn pages(at: usize, len: usize, code: bool) -> Result<usize> {
+    check_regions(at, len, code, |page| {
+        let mut m = MEMORY_BASIC_INFORMATION::default();
+        let n = size_of_val(&m);
+        (unsafe { VirtualQuery(page as _, &mut m, n) } == n && m.State == MEM_COMMIT)
+            .then_some((m.RegionSize, m.Protect))
+    })
 }
 
 pub(super) struct Boot {
@@ -2627,6 +2643,30 @@ mod tests {
             -1
         }
     }
+    #[test]
+    fn check_regions_counts_whole_regions_and_clamps_the_tail() {
+        // Three RX pages, then two RWX pages: one query per region, not per page.
+        let mut queries = Vec::new();
+        let query = |page: usize| {
+            queries.push(page);
+            if page < 0x4000 { Some((3 * PAGE, PAGE_EXECUTE_READ)) } else { Some((2 * PAGE, PAGE_EXECUTE_READWRITE)) }
+        };
+        assert!(check_regions(0x1000, 5 * PAGE, true, query)
+            .unwrap_err()
+            .to_string()
+            .contains("writable code page"));
+        assert_eq!(queries, vec![0x1000, 0x4000]);
+
+        queries.clear();
+        let query = |page: usize| {
+            queries.push(page);
+            Some((10 * PAGE, PAGE_EXECUTE_READ))
+        };
+        // Region extends past `end`; clamp and count ceil(len / PAGE) pages.
+        assert_eq!(check_regions(0x1000, 5 * PAGE + 0x966, true, query).unwrap(), 6);
+        assert_eq!(queries, vec![0x1000]);
+    }
+
     #[test]
     fn writable_second_page_is_rejected_and_rx_write_raises_access_violation() {
         unsafe {

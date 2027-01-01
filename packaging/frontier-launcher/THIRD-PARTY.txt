@@ -39,3 +39,7 @@ No game files are part of this package: you must supply your own GDK title direc
 
 RenoDX (https://github.com/clshortfuse/renodx), MIT License, Copyright (c) 2023-2026 Carlos Lopez (clshortfuse) and
 RenoDX Contributors: the tone mapping methodology (RenoDRT) and grading conventions used by the HDR shaders.
+
+Faster Startup (https://github.com/Zlizz3R/faster-startup), MIT License, Copyright (c) 2026 Zlizz3R:
+startup-race guard, in-memory shaders.rpf reads, short startup naps and region-wise page
+verification, adapted into the runtime (camera flight and the two loading pauses deliberately kept).

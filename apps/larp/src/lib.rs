@@ -32,6 +32,8 @@ mod jobpool;
 mod letterbox;
 #[path = "native/loading_guard.rs"]
 mod loading_guard;
+#[path = "native/loading_picture.rs"]
+mod loading_picture;
 #[path = "native/mesh_producer.rs"]
 mod mesh_producer;
 #[path = "native/mips.rs"]

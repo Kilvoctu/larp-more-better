@@ -37,7 +37,10 @@ extern "system" fn sleep_from(ms: u32, caller: usize) {
         if place == 0x1e9_51bb {
             super::audio::scheduling::mixer_pacer();
         }
-        if audio_pacer_wait(place, ms) {
+        if startup_short_nap(place, ms) {
+            // Faster Startup's 25 us blink while the title polls for small
+            // files at startup, instead of a 1 ms Sleep that takes ~1.5 ms.
+        } else if audio_pacer_wait(place, ms) {
             sleep_audio_pacer(ms);
         } else {
             // SAFETY: unchanged host wait at every other call site.
@@ -50,6 +53,53 @@ extern "system" fn sleep_from(ms: u32, caller: usize) {
 /// audio pacing code. Keep render polling, Sleep(0), and long waits native.
 fn audio_pacer_wait(place: usize, ms: u32) -> bool {
     matches!(place, 0x1e9_51bb | 0x43a_e2ad) && (1..=10).contains(&ms)
+}
+
+/// Return addresses into the title's startup file-check loops. Ported from
+/// Zlizz3R/faster-startup's `short-naps.h` (MIT, Copyright (c) 2026 Zlizz3R);
+/// its six excluded call sites feed the render thread and must keep sleeping.
+const SHORT_NAP_PLACES: [usize; 8] = [
+    0x1e10_11f, 0x1e10_18f, 0x1e10_1d7, 0x1e10_287,
+    0x1c82_ba3, 0x1c82_c00, 0x1def_27d, 0x5761_a6b,
+];
+const SHORT_NAP_BLINK: Duration = Duration::from_micros(25);
+const SHORT_NAP_WINDOW: Duration = Duration::from_secs(20);
+static SHORT_NAP_START: OnceLock<Instant> = OnceLock::new();
+static SHORT_NAPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn short_naps_config() -> &'static bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    ON.get_or_init(|| {
+        let on = std::env::var("LARP_SHORT_NAPS")
+            .ok()
+            .is_none_or(|v| v.trim() != "0");
+        if on {
+            tracing::info!("faster startup: short startup naps enabled");
+            super::lifecycle::log_at_exit(|| {
+                tracing::info!(
+                    naps = SHORT_NAPS.load(std::sync::atomic::Ordering::Relaxed),
+                    "faster startup: short naps summary"
+                );
+            });
+        }
+        on
+    })
+}
+
+fn startup_short_nap(place: usize, ms: u32) -> bool {
+    if ms == 0 || !SHORT_NAP_PLACES.contains(&place) || !*short_naps_config() {
+        return false;
+    }
+    let started = SHORT_NAP_START.get_or_init(Instant::now);
+    if started.elapsed() >= SHORT_NAP_WINDOW {
+        return false;
+    }
+    let until = Instant::now() + SHORT_NAP_BLINK;
+    while Instant::now() < until {
+        spin_loop();
+    }
+    SHORT_NAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    true
 }
 
 struct PacerTimer(HANDLE);
@@ -125,6 +175,23 @@ fn only_short_audio_pacer_calls_use_the_precise_wait() {
         assert!(!audio_pacer_wait(place + 1, 1));
     }
     assert!(!audio_pacer_wait(0x43c_4140, 4));
+}
+
+#[cfg(test)]
+#[test]
+fn short_nap_places_are_exact_and_exclude_render_loops() {
+    assert_eq!(
+        SHORT_NAP_PLACES,
+        [
+            0x1e10_11f, 0x1e10_18f, 0x1e10_1d7, 0x1e10_287,
+            0x1c82_ba3, 0x1c82_c00, 0x1def_27d, 0x5761_a6b,
+        ]
+    );
+    // The six render-feeding loops Zlizz3R deliberately excluded.
+    for place in [0x23ca_9f9, 0x23ce_f51, 0x23cf_729, 0x21b7_0a5, 0x21b7_220, 0x21b7_606] {
+        assert!(!SHORT_NAP_PLACES.contains(&place));
+    }
+    assert!(!SHORT_NAP_PLACES.contains(&0x1e9_51bb));
 }
 
 /// Maximum spin window accepted from the environment. Longer windows

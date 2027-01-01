@@ -24,6 +24,7 @@ use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
 use crate::{HleExport, HleModule, hle_export};
 
 mod opens;
+mod shaders_from_memory;
 
 /// The host's own function: what the import would have been bound to.
 macro_rules! host {
@@ -637,6 +638,20 @@ pub extern "system" fn ReadFile(
     overlapped: *mut c_void,
 ) -> i32 {
     use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError, SetLastError};
+    // Faster Startup (MIT, Zlizz3R): serve the title's startup `shaders.rpf`
+    // reads from a single memory map. Keep larp's guarded-page protocol around
+    // the copy into title memory, identical to the host `ReadFile` path below.
+    if let Some(done) = shaders_from_memory::serve(file, buffer, len, read, overlapped, |src, n| {
+        larp_gpu::kernel_write_begins(buffer as usize, n);
+        let _held = larp_gpu::title_memory_reading(buffer as usize, n);
+        // SAFETY: `src` is inside the live map held by `serve`'s read guard and
+        // `buffer` is the title's `len`-byte destination.
+        unsafe { std::ptr::copy_nonoverlapping(src, buffer, n) };
+        larp_gpu::kernel_wrote(buffer as usize, n);
+    }) {
+        unsafe { SetLastError(0) };
+        return done;
+    }
     // Opened before the read; the consumers of the bytes are told once they
     // are in, whether the read succeeded or failed (part may be written).
     larp_gpu::kernel_write_begins(buffer as usize, len as usize);
